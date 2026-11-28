@@ -18,3 +18,7 @@ View your app in AI Studio: https://ai.studio/apps/626262c2-3422-434d-ae00-91648
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Deploying to Supabase + Vercel
+
+See [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md). Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor, then configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SESSION_SECRET` in Vercel Environment Variables before deploying. The service-role key is server-only and must never be added to a `VITE_` variable.

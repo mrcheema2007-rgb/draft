@@ -71,7 +71,10 @@ app.get('/api/health', (_req, res) => {
 // Security & Session Configuration
 const SESSION_COOKIE_NAME = 'al_haseeb_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.NODE_ENV === 'production' ? '' : crypto.randomBytes(32).toString('hex'));
+if (process.env.NODE_ENV === 'production' && SESSION_SECRET.length < 32) {
+  console.warn('SESSION_SECRET must be set to a stable random value of at least 32 characters.');
+}
 const ENV_ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
 
@@ -155,11 +158,8 @@ function verifySessionToken(token: string): ActiveSession | null {
   const expBuf = Buffer.from(expectedSig, 'utf8');
   if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
 
-  const session = activeSessions.get(sessionId);
-  if (!session || session.userId !== userId || session.expiresAt <= Date.now()) {
-    return null;
-  }
-  return session;
+  // Stateless signed sessions work across Vercel serverless instances.
+  return { sessionId, userId, expiresAt };
 }
 
 function parseCookies(req: Request): Record<string, string> {
@@ -227,9 +227,13 @@ function sanitizeUser(user: any) {
 
 function revokeUserSessions(userId: string, exceptSessionId?: string) {
   for (const [sid, sess] of activeSessions.entries()) {
-    if (sess.userId === userId && sid !== exceptSessionId) {
-      activeSessions.delete(sid);
-    }
+    if (sess.userId === userId && sid !== exceptSessionId) activeSessions.delete(sid);
+  }
+  if (cachedData) {
+    const matching = (cachedData.issuedSessions || []).filter((session: any) => session.userId === userId && session.sessionId !== exceptSessionId).map((session: any) => session.sessionId);
+    cachedData.revokedSessions = [...new Set([...(cachedData.revokedSessions || []), ...matching])].slice(-5000);
+    cachedData.issuedSessions = (cachedData.issuedSessions || []).filter((session: any) => session.userId !== userId || session.sessionId === exceptSessionId);
+    saveData(cachedData);
   }
 }
 
@@ -237,6 +241,10 @@ function createSessionForUser(req: Request, res: Response, userId: string): stri
   const sessionId = crypto.randomBytes(24).toString('hex');
   const expiresAt = Date.now() + SESSION_TTL_MS;
   activeSessions.set(sessionId, { sessionId, userId, expiresAt });
+  if (cachedData) {
+    cachedData.issuedSessions = [...(cachedData.issuedSessions || []), { sessionId, userId, expiresAt }].slice(-5000);
+    saveData(cachedData);
+  }
   const token = signSessionToken(sessionId, userId, expiresAt);
   setSessionCookie(req, res, token);
   return token;
@@ -866,60 +874,129 @@ const INITIAL_SYNC_LOGS = [
   }
 ];
 
-// Helper to load/save data
-function loadData() {
-  try {
-    if (fs.existsSync(DATA_FILE)) {
-      const content = fs.readFileSync(DATA_FILE, 'utf-8');
-      const parsed = JSON.parse(content);
-      if (!parsed.suppliers) parsed.suppliers = INITIAL_SUPPLIERS;
-      if (!parsed.purchases) parsed.purchases = INITIAL_PURCHASES;
-      if (!Array.isArray(parsed.users)) parsed.users = [];
-      if (!Array.isArray(parsed.orders)) parsed.orders = [];
-      return parsed;
-    }
-  } catch (err) {
-    console.error('Error reading data store, reinitializing:', err);
-  }
-  const defaultData = {
-    products: INITIAL_PRODUCTS,
-    sales: INITIAL_SALES,
-    customers: INITIAL_CUSTOMERS,
-    suppliers: INITIAL_SUPPLIERS,
-    purchases: INITIAL_PURCHASES,
-    syncLogs: INITIAL_SYNC_LOGS,
-    users: [] as any[],
-    orders: [] as any[],
+// Supabase-backed application state. The server-only service role key never reaches the browser.
+let cachedData: any = null;
+let storeReady: Promise<void> | null = null;
+let persistenceQueue: Promise<void> = Promise.resolve();
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const STATE_TABLE = 'app_state';
+
+function createDefaultData() {
+  return {
+    products: INITIAL_PRODUCTS, sales: INITIAL_SALES, customers: INITIAL_CUSTOMERS,
+    suppliers: INITIAL_SUPPLIERS, purchases: INITIAL_PURCHASES, syncLogs: INITIAL_SYNC_LOGS,
+    users: [] as any[], orders: [] as any[],
     storeConfig: {
-      shopName: "Al Haseeb Electric Store",
-      shopNameUrdu: "Al Haseeb Electric Store",
+      shopName: "Al Haseeb Electric Store", shopNameUrdu: "Al Haseeb Electric Store",
       tagline: "Wholesale & Retail Distributors of Cables, Switchgear & Appliances",
       address: "Main Electric Market, Circular Road, Lahore",
-      phone: "+92 300 8451920 / +92 42 37654321",
-      proprietor: "Muhammad Rizwan Cheema",
-      currency: "PKR",
-      currencySymbol: "Rs.",
-      accessDbFileName: "ElectricStore_Inventory.accdb",
-      autoSyncIntervalSeconds: 30,
-      autoSyncEnabled: true,
-      supabase: {
-        projectUrl: "",
-        publishableKey: "",
-        status: "disconnected"
-      }
+      phone: "+92 300 8451920 / +92 42 37654321", proprietor: "Muhammad Rizwan Cheema",
+      currency: "PKR", currencySymbol: "Rs.", accessDbFileName: "ElectricStore_Inventory.accdb",
+      autoSyncIntervalSeconds: 30, autoSyncEnabled: true,
+      supabase: { projectUrl: "", publishableKey: "", status: "disconnected" }
     }
   };
-  saveData(defaultData);
-  return defaultData;
+}
+
+function normalizeData(data: any) {
+  const fallback = createDefaultData();
+  const merged = { ...fallback, ...(data || {}) };
+  if (!merged.suppliers) merged.suppliers = INITIAL_SUPPLIERS;
+  if (!merged.purchases) merged.purchases = INITIAL_PURCHASES;
+  if (!Array.isArray(merged.users)) merged.users = [];
+  if (!Array.isArray(merged.orders)) merged.orders = [];
+  if (!Array.isArray(merged.revokedSessions)) merged.revokedSessions = [];
+  if (!Array.isArray(merged.issuedSessions)) merged.issuedSessions = [];
+  return merged;
+}
+
+async function supabaseRequest(path: string, init: RequestInit = {}) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable.');
+  }
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: {
+      apikey: SUPABASE_SERVICE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
+      'Content-Type': 'application/json',
+      ...(init.headers || {})
+    }
+  });
+  if (!response.ok) throw new Error(`Supabase request failed (${response.status}): ${await response.text()}`);
+  return response;
+}
+
+async function initializeStore() {
+  if (cachedData) return;
+  if (process.env.NODE_ENV === 'production' && (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || SESSION_SECRET.length < 32)) {
+    throw new Error('Production requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET (32+ characters).');
+  }
+  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
+    const response = await supabaseRequest(`${STATE_TABLE}?id=eq.1&select=payload`);
+    const rows = await response.json() as Array<{ payload: any }>;
+    if (rows.length) {
+      cachedData = normalizeData(rows[0].payload);
+      return;
+    }
+    // One-time bootstrap: import the included JSON data file when present.
+    let seed = createDefaultData();
+    try {
+      if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+    } catch (error) { console.warn('Could not read legacy data_store.json; using starter data.', error); }
+    cachedData = seed;
+    await supabaseRequest(`${STATE_TABLE}?on_conflict=id`, {
+      method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ id: 1, payload: cachedData, updated_at: new Date().toISOString() })
+    });
+    console.log('Initialized Supabase app_state from existing data or starter data.');
+    return;
+  }
+  // Local development fallback only. Vercel production is validated below.
+  try {
+    if (fs.existsSync(DATA_FILE)) cachedData = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+  } catch (error) { console.error('Error reading local data store:', error); }
+  if (!cachedData) cachedData = createDefaultData();
+}
+
+function loadData() {
+  if (!cachedData) throw new Error('Application database has not initialized.');
+  return cachedData;
 }
 
 function saveData(data: any) {
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Error saving data store:', err);
+  cachedData = data;
+  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
+    const snapshot = JSON.stringify({ id: 1, payload: data, updated_at: new Date().toISOString() });
+    persistenceQueue = persistenceQueue.then(async () => {
+      await supabaseRequest(`${STATE_TABLE}?on_conflict=id`, {
+        method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: snapshot
+      });
+    }).catch((error) => console.error('Supabase persistence failed:', error));
+  } else if (process.env.NODE_ENV !== 'production') {
+    try { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8'); }
+    catch (error) { console.error('Error saving local data store:', error); }
   }
 }
+
+// Initialize once per serverless instance before any API handler reads application data.
+app.use(async (_req, res, next) => {
+  try {
+    if (!storeReady) storeReady = initializeStore();
+    await storeReady;
+    // Ensure queued Supabase writes finish before the serverless response completes.
+    const originalEnd = res.end.bind(res);
+    (res as any).end = (...args: any[]) => {
+      persistenceQueue.then(() => originalEnd(...args)).catch(() => originalEnd(...args));
+      return res;
+    };
+    next();
+  } catch (error: any) {
+    console.error('Database initialization failed:', error);
+    res.status(503).json({ success: false, message: 'Database unavailable. Check Supabase environment variables and run supabase/schema.sql.', detail: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+});
 
 // Auth & Authorization Middleware
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -959,6 +1036,9 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   }
 
   const data = loadData();
+  if ((data.revokedSessions || []).includes(session.sessionId)) {
+    return res.status(401).json({ success: false, message: 'Session has been revoked. Please log in again.' });
+  }
   const user = (data.users || []).find((u: any) => u.id === session.userId);
   if (!user) {
     activeSessions.delete(session.sessionId);
@@ -1139,6 +1219,9 @@ app.post('/api/auth/logout', (req, res) => {
     const parts = token.split('.');
     if (parts.length === 4 && parts[0]) {
       activeSessions.delete(parts[0]);
+      const data = loadData();
+      data.revokedSessions = [...new Set([...(data.revokedSessions || []), parts[0]])].slice(-5000);
+      saveData(data);
     }
   }
   clearSessionCookie(req, res);
@@ -2401,24 +2484,19 @@ app.get('/api/analytics', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-// Vite middleware in dev or static files in production
+// Express app is exported for Vercel's serverless function entrypoint.
+export default app;
+
 async function startServer() {
+  if (process.env.VERCEL) return;
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist'))) {
     app.use(express.static(path.join(__dirname, 'dist')));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
-    });
+    app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'dist', 'index.html')));
   } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
+    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Al Haseeb Electric Store Server running at http://0.0.0.0:${PORT}`);
-  });
+  app.listen(PORT, '0.0.0.0', () => console.log(`Al Haseeb Electric Store running on port ${PORT}`));
 }
 
-startServer();
+if (!process.env.VERCEL) startServer();

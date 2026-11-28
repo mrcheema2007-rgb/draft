@@ -1,0 +1,6 @@
+{
+  "name": "VoltFlow - Electric Store Inventory & Real-Time Sync",
+  "description": "Comprehensive point of sale, stock tracking, and real-time MS Access database sync for electric appliance and hardware stores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
