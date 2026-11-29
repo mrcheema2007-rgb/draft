@@ -6,6 +6,18 @@ import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
+import {
+  isSupabaseConfigured,
+  fetchCollection,
+  replaceCollection,
+  fetchStoreConfig,
+  saveStoreConfig,
+  readSyncedRecords,
+  upsertSyncedRecords,
+  latestSyncedRecordTimestamp,
+  checkSupabaseHealth,
+  type SyncedRecordRow
+} from './db';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -257,10 +269,6 @@ interface AuthedRequest extends Request {
   authToken?: string;
 }
 
-// Initial mock data store
-const DATA_FILE = path.join(__dirname, 'data_store.json');
-
-// Initial seed products for an authentic electric store
 const INITIAL_PRODUCTS = [
   {
     id: "prod-1",
@@ -874,19 +882,18 @@ const INITIAL_SYNC_LOGS = [
     details: "MS Access Database 'ElectricStoreDB.accdb' successfully mapped and synchronized 18 product lines."
   }
 ];
-
-// Supabase-backed application state. The server-only service role key never reaches the browser.
+// Application state, backed by dedicated Supabase tables (see db.ts and
+// supabase/schema_app.sql). On a cold serverless start we hydrate
+// `cachedData` from Supabase once; every write goes back to Supabase before
+// the response is allowed to finish (see the middleware below).
 let cachedData: any = null;
 let storeReady: Promise<void> | null = null;
 let persistenceQueue: Promise<void> = Promise.resolve();
-let dataRevision = 0;
-let lastCloudRefreshAt = 0;
-let cloudRefreshPromise: Promise<void> | null = null;
-const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-const STATE_TABLE = 'synced_records';
-const APP_STATE_TABLE_NAME = '__al_haseeb_app_state__';
 const WEB_DEVICE_ID = 'ALHASEEB_WEB';
+
+function hashRecord(value: unknown): string {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
 
 function createDefaultData() {
   return {
@@ -899,8 +906,7 @@ function createDefaultData() {
       address: "Main Electric Market, Circular Road, Lahore",
       phone: "+92 300 8451920 / +92 42 37654321", proprietor: "Muhammad Rizwan Cheema",
       currency: "PKR", currencySymbol: "Rs.", accessDbFileName: "ElectricStore_Inventory.accdb",
-      autoSyncIntervalSeconds: 30, autoSyncEnabled: true,
-      supabase: { projectUrl: "", publishableKey: "", status: "disconnected" }
+      autoSyncIntervalSeconds: 30, autoSyncEnabled: true
     }
   };
 }
@@ -908,8 +914,8 @@ function createDefaultData() {
 function normalizeData(data: any) {
   const fallback = createDefaultData();
   const merged = { ...fallback, ...(data || {}) };
-  if (!merged.suppliers) merged.suppliers = INITIAL_SUPPLIERS;
-  if (!merged.purchases) merged.purchases = INITIAL_PURCHASES;
+  if (!merged.suppliers?.length) merged.suppliers = INITIAL_SUPPLIERS;
+  if (!merged.purchases?.length) merged.purchases = INITIAL_PURCHASES;
   if (!Array.isArray(merged.users)) merged.users = [];
   if (!Array.isArray(merged.orders)) merged.orders = [];
   if (!Array.isArray(merged.revokedSessions)) merged.revokedSessions = [];
@@ -917,45 +923,7 @@ function normalizeData(data: any) {
   return merged;
 }
 
-async function supabaseRequest(path: string, init: RequestInit = {}) {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
-    throw new Error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable.');
-  }
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: {
-      apikey: SUPABASE_SERVICE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-      'Content-Type': 'application/json',
-      ...(init.headers || {})
-    }
-  });
-  if (!response.ok) throw new Error(`Supabase request failed (${response.status}): ${await response.text()}`);
-  return response;
-}
-
-function hashRecord(value: unknown): string {
-  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-async function readSyncedRecords(tableName: string, extraParams = ''): Promise<any[]> {
-  const suffix = extraParams ? `&${extraParams}` : '';
-  const response = await supabaseRequest(
-    `${STATE_TABLE}?table_name=eq.${encodeURIComponent(tableName)}&deleted=eq.false&select=record_key,data,row_hash,device_id,updated_at${suffix}`
-  );
-  return await response.json() as any[];
-}
-
-async function upsertSyncedRecords(rows: any[]): Promise<void> {
-  if (!rows.length) return;
-  await supabaseRequest(`${STATE_TABLE}?on_conflict=table_name,record_key`, {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify(rows)
-  });
-}
-
-function accessProductsToApp(proRows: any[], stockRows: any[], existing: any[]) {
+function accessProductsToApp(proRows: SyncedRecordRow[], stockRows: SyncedRecordRow[], existing: any[]) {
   if (!proRows.length) return existing;
   const stockByCode = new Map<string, number>();
   for (const row of stockRows) {
@@ -963,24 +931,31 @@ function accessProductsToApp(proRows: any[], stockRows: any[], existing: any[]) 
     stockByCode.set(code, (stockByCode.get(code) || 0) + Number(row.data?.Total_Qty || 0));
   }
   const existingByAccessId = new Map(existing.map((p: any) => [String(p.accessId || ''), p]));
-  const mapped = proRows.filter((r: any) => !r.deleted).map((r: any) => {
+  const mapped = proRows.map((r) => {
     const raw = r.data || {};
     const code = String(raw.Pro_Code ?? r.record_key);
     const previous: any = existingByAccessId.get(code) || {};
+    // Field mapping verified against the real StoreDB_.accdb schema (Pro table
+    // has no Type/Company/Sale/Purchase/Barcode columns - those were names
+    // assumed from a different, generic reference schema). Real columns:
+    // Pro_Code, ItemCode, Pro_Name, Product_Urdu, Supplier, Brand, Uom,
+    // Packing, Maste_UOM, Master_Packing, Re_Order, CostPack, CostRate,
+    // Retail_Price, Pack_Price, Master_Pack_Price.
     return {
       ...previous,
       id: previous.id || `access-pro-${code}`,
       accessId: code,
-      sku: raw.Barcode || previous.sku || code,
-      barcode: raw.Barcode || previous.barcode || '',
+      sku: raw.ItemCode || previous.sku || code,
+      barcode: previous.barcode || '', // Pro has no barcode column in this database
       name: raw.Pro_Name || previous.name || `Product ${code}`,
-      category: raw.Type || previous.category || 'Other',
+      nameUrdu: raw.Product_Urdu || previous.nameUrdu || '',
+      category: raw.Brand || previous.category || 'Other', // no dedicated category column; Brand is the closest grouping in this schema
       minStockAlert: Number(raw.Re_Order ?? previous.minStockAlert ?? 0),
-      brand: raw.Company || previous.brand || '',
-      unit: raw.Packing ? String(raw.Packing) : (previous.unit || 'Pcs'),
+      brand: raw.Brand || previous.brand || '',
+      unit: raw.Uom || previous.unit || 'PCS',
       quantity: stockByCode.get(code) ?? Number(previous.quantity || 0),
-      costPrice: Number(raw.Purchase ?? previous.costPrice ?? 0),
-      salePrice: Number(raw.Sale ?? previous.salePrice ?? 0),
+      costPrice: Number(raw.CostRate ?? raw.CostPack ?? previous.costPrice ?? 0),
+      salePrice: Number(raw.Retail_Price ?? raw.Pack_Price ?? previous.salePrice ?? 0),
       lastSyncedAt: r.updated_at || previous.lastSyncedAt || new Date().toISOString(),
       syncStatus: 'synced'
     };
@@ -990,16 +965,17 @@ function accessProductsToApp(proRows: any[], stockRows: any[], existing: any[]) 
   return [...mapped, ...appOnlyProducts];
 }
 
+/** Push edits made in the web app for an Access-mirrored product back to Supabase, so sync_agent2 pulls them down into Access on its next cycle. */
 async function syncEditableProductsToAccess(data: any) {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !Array.isArray(data.products)) return;
+  if (!isSupabaseConfigured || !Array.isArray(data.products)) return;
   // Keep the Access schema intact: only update existing Pro_Code records and
   // existing Stock rows. AutoNumber stock rows are created by Access itself.
   const [proRows, stockRows] = await Promise.all([
     readSyncedRecords('Pro'),
     readSyncedRecords('Stock')
   ]);
-  const proByCode = new Map(proRows.map((r: any) => [String(r.record_key), r.data || {}]));
-  const stockByCode = new Map<string, any[]>();
+  const proByCode = new Map(proRows.map((r) => [String(r.record_key), r.data || {}]));
+  const stockByCode = new Map<string, SyncedRecordRow[]>();
   for (const row of stockRows) {
     const code = String(row.data?.Pro_Code ?? '');
     const group = stockByCode.get(code) || [];
@@ -1011,89 +987,83 @@ async function syncEditableProductsToAccess(data: any) {
     const code = String(product.accessId || '');
     if (!code || !proByCode.has(code)) continue;
     const oldPro = proByCode.get(code) || {};
+    // Same real-schema field mapping as accessProductsToApp above, in reverse.
+    // There is no Barcode column on Pro in this database, so sku/barcode
+    // edits made in the web app are kept web-side only (ItemCode is Access's
+    // own item-code field and is left untouched here rather than overwritten).
     const nextPro = {
       ...oldPro,
       Pro_Code: Number(code),
       Pro_Name: product.name ?? oldPro.Pro_Name,
-      Type: product.category ?? oldPro.Type,
+      Product_Urdu: product.nameUrdu ?? oldPro.Product_Urdu,
       Re_Order: Number(product.minStockAlert ?? oldPro.Re_Order ?? 0),
-      Company: product.brand ?? oldPro.Company,
-      Sale: Number(product.salePrice ?? oldPro.Sale ?? 0),
-      Purchase: Number(product.costPrice ?? oldPro.Purchase ?? 0),
-      Barcode: product.barcode || product.sku || oldPro.Barcode || ''
+      Brand: product.brand ?? product.category ?? oldPro.Brand,
+      Uom: product.unit ?? oldPro.Uom,
+      Retail_Price: Number(product.salePrice ?? oldPro.Retail_Price ?? 0),
+      CostRate: Number(product.costPrice ?? oldPro.CostRate ?? 0)
     };
     updates.push({
       table_name: 'Pro', record_key: code, data: nextPro,
       row_hash: hashRecord(nextPro), device_id: WEB_DEVICE_ID, deleted: false
     });
     const existingStock = stockByCode.get(code) || [];
-    if (existingStock.length) {
-      existingStock.forEach((stock, index) => {
-        const nextStock = {
-          ...stock.data,
-          Total_Qty: index === 0 ? Number(product.quantity || 0) : 0
-        };
-        updates.push({
-          table_name: 'Stock', record_key: String(stock.record_key), data: nextStock,
-          row_hash: hashRecord(nextStock), device_id: WEB_DEVICE_ID, deleted: false
-        });
+    existingStock.forEach((stock) => {
+      const nextStock = { ...stock.data, Pro_Code: Number(code) };
+      updates.push({
+        table_name: 'Stock', record_key: stock.record_key, data: nextStock,
+        row_hash: hashRecord(nextStock), device_id: WEB_DEVICE_ID, deleted: false
       });
-    }
+    });
   }
   if (updates.length) await upsertSyncedRecords(updates);
 }
 
 async function initializeStore() {
   if (cachedData) return;
-  if (process.env.NODE_ENV === 'production' && (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || SESSION_SECRET.length < 32)) {
-    throw new Error('Production requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET (32+ characters).');
+  if (!isSupabaseConfigured || SESSION_SECRET.length < 32) {
+    throw new Error('Supabase is required: set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET (32+ characters).');
   }
-  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const rows = await readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1');
-    if (rows.length) {
-      cachedData = normalizeData(rows[0].data?.payload || rows[0].data || {});
-    } else {
-      let seed = createDefaultData();
-      // Backward-compatible one-time migration from the earlier app_state schema.
-      try {
-        const legacy = await supabaseRequest('app_state?id=eq.1&select=payload');
-        const legacyRows = await legacy.json() as Array<{ payload: any }>;
-        if (legacyRows.length) seed = normalizeData(legacyRows[0].payload);
-        else if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-      } catch (error) {
-        try {
-          if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-        } catch (fileError) { console.warn('Could not read legacy data_store.json; using starter data.', fileError); }
-        console.info('No readable legacy app_state table; bootstrapping from local seed if available.', error);
-      }
-      cachedData = seed;
-      const payload = { payload: cachedData };
-      await upsertSyncedRecords([{
-        table_name: APP_STATE_TABLE_NAME,
-        record_key: '1',
-        data: payload,
-        row_hash: hashRecord(payload),
-        device_id: WEB_DEVICE_ID,
-        deleted: false
-      }]);
-      console.log('Initialized app state in synced_records.');
-    }
 
-    // Access product master and stock are mirrored by the PC sync agent.
-    // Merge them into the web inventory while preserving app-only metadata.
-    const [proRows, stockRows] = await Promise.all([
-      readSyncedRecords('Pro'),
-      readSyncedRecords('Stock')
-    ]);
-    const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
-    if (accessProducts.length) cachedData.products = accessProducts;
-    lastCloudRefreshAt = Date.now();
-    return;
+  const [storeConfig, users, products, sales, customers, suppliers, purchases, orders, syncLogs, sessions] = await Promise.all([
+    fetchStoreConfig(),
+    fetchCollection<any>('app_users'),
+    fetchCollection<any>('app_products'),
+    fetchCollection<any>('app_sales'),
+    fetchCollection<any>('app_customers'),
+    fetchCollection<any>('app_suppliers'),
+    fetchCollection<any>('app_purchases'),
+    fetchCollection<any>('app_orders'),
+    fetchCollection<any>('app_sync_logs'),
+    fetchCollection<any>('app_sessions')
+  ]);
+
+  const isFirstRun = storeConfig === null;
+  const seed = createDefaultData();
+  cachedData = normalizeData({
+    storeConfig: storeConfig || seed.storeConfig,
+    users,
+    products: products.length ? products : (isFirstRun ? seed.products : []),
+    sales: sales.length ? sales : (isFirstRun ? seed.sales : []),
+    customers: customers.length ? customers : (isFirstRun ? seed.customers : []),
+    suppliers: suppliers.length ? suppliers : seed.suppliers,
+    purchases: purchases.length ? purchases : seed.purchases,
+    orders,
+    syncLogs: syncLogs.length ? syncLogs : (isFirstRun ? seed.syncLogs : []),
+    revokedSessions: sessions.filter((s: any) => s.revoked).map((s: any) => s.id),
+    issuedSessions: sessions.filter((s: any) => !s.revoked).map((s: any) => ({ sessionId: s.id, userId: s.userId, expiresAt: s.expiresAt }))
+  });
+
+  if (isFirstRun) {
+    // First request ever against this Supabase project: persist the seed data once.
+    await persistAll(cachedData);
+    console.log('Initialized Al Haseeb app state in Supabase (first run).');
   }
-  try {
-    if (fs.existsSync(DATA_FILE)) cachedData = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-  } catch (error) { console.error('Error reading local data store:', error); }
-  if (!cachedData) cachedData = createDefaultData();
+
+  // Access product master and stock are mirrored by the PC sync agent (sync_agent2).
+  // Merge them into the web inventory while preserving app-only metadata.
+  const [proRows, stockRows] = await Promise.all([readSyncedRecords('Pro'), readSyncedRecords('Stock')]);
+  const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
+  if (accessProducts.length) cachedData.products = accessProducts;
 }
 
 function loadData() {
@@ -1101,54 +1071,31 @@ function loadData() {
   return cachedData;
 }
 
-function saveData(data: any) {
-  cachedData = data;
-  dataRevision += 1;
-  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const payload = { payload: data };
-    const row = {
-      table_name: APP_STATE_TABLE_NAME,
-      record_key: '1',
-      data: payload,
-      row_hash: hashRecord(payload),
-      device_id: WEB_DEVICE_ID,
-      deleted: false
-    };
-    persistenceQueue = persistenceQueue.then(async () => {
-      await upsertSyncedRecords([row]);
-      await syncEditableProductsToAccess(data);
-    }).catch((error) => console.error('Supabase persistence/sync failed:', error));
-  } else if (process.env.NODE_ENV !== 'production') {
-    try { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8'); }
-    catch (error) { console.error('Error saving local data store:', error); }
-  }
+async function persistAll(data: any) {
+  const sessionsRows = [
+    ...(data.issuedSessions || []).map((s: any) => ({ id: s.sessionId, userId: s.userId, expiresAt: s.expiresAt, revoked: false })),
+    ...(data.revokedSessions || []).map((id: string) => ({ id, revoked: true }))
+  ];
+  await Promise.all([
+    saveStoreConfig(data.storeConfig),
+    replaceCollection('app_users', data.users || []),
+    replaceCollection('app_products', data.products || []),
+    replaceCollection('app_sales', data.sales || []),
+    replaceCollection('app_customers', data.customers || []),
+    replaceCollection('app_suppliers', data.suppliers || []),
+    replaceCollection('app_purchases', data.purchases || []),
+    replaceCollection('app_orders', data.orders || []),
+    replaceCollection('app_sync_logs', (data.syncLogs || []).slice(0, 500)),
+    replaceCollection('app_sessions', sessionsRows)
+  ]);
+  await syncEditableProductsToAccess(data);
 }
 
-async function refreshCloudStateIfStale() {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || Date.now() - lastCloudRefreshAt < 15000) return;
-  if (cloudRefreshPromise) return cloudRefreshPromise;
-  cloudRefreshPromise = (async () => {
-    await persistenceQueue;
-    const revisionAtStart = dataRevision;
-    const [stateRows, proRows, stockRows] = await Promise.all([
-      readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1'),
-      readSyncedRecords('Pro'),
-      readSyncedRecords('Stock')
-    ]);
-    if (revisionAtStart !== dataRevision) return;
-    if (stateRows.length) cachedData = normalizeData(stateRows[0].data?.payload || stateRows[0].data || cachedData || {});
-    if (cachedData) {
-      const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
-      if (accessProducts.length) cachedData.products = accessProducts;
-    }
-    lastCloudRefreshAt = Date.now();
-  })().catch((error) => {
-    console.warn('Supabase refresh check failed; continuing with cached data:', error);
-    lastCloudRefreshAt = Date.now();
-  }).finally(() => {
-    cloudRefreshPromise = null;
-  });
-  return cloudRefreshPromise;
+function saveData(data: any) {
+  cachedData = data;
+  persistenceQueue = persistenceQueue
+    .then(() => persistAll(data))
+    .catch((error) => console.error('Supabase persistence failed:', error));
 }
 
 // Initialize once per serverless instance before any API handler reads application data.
@@ -1156,7 +1103,6 @@ app.use(async (_req, res, next) => {
   try {
     if (!storeReady) storeReady = initializeStore();
     await storeReady;
-    await refreshCloudStateIfStale();
     // Ensure queued Supabase writes finish before the serverless response completes.
     const originalEnd = res.end.bind(res);
     (res as any).end = (...args: any[]) => {
@@ -1165,23 +1111,23 @@ app.use(async (_req, res, next) => {
     };
     next();
   } catch (error: any) {
+    storeReady = null; // allow a retry on the next request instead of wedging this instance forever
     console.error('Database initialization failed:', error);
-    res.status(503).json({ success: false, message: 'Database unavailable. Check Supabase environment variables and run supabase/schema.sql.', detail: process.env.NODE_ENV === 'production' ? undefined : error.message });
+    res.status(503).json({ success: false, message: 'Database unavailable. Check Supabase environment variables and run supabase/schema.sql and supabase/schema_app.sql.', detail: process.env.NODE_ENV === 'production' ? undefined : error.message });
   }
 });
 
 // Read-only connection status: credentials remain exclusively in server environment variables.
 app.get('/api/supabase/status', requireAuth, requireAdmin, async (_req, res) => {
   try {
-    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+    if (!isSupabaseConfigured) {
       return res.status(503).json({ success: true, connected: false, message: 'Supabase environment variables are missing in Vercel.' });
     }
-    // A successful query verifies both credentials and the required synced_records table.
-    await supabaseRequest(`${STATE_TABLE}?table_name=eq.${encodeURIComponent(APP_STATE_TABLE_NAME)}&record_key=eq.1&select=record_key`);
+    await checkSupabaseHealth();
     return res.json({ success: true, connected: true, message: 'Supabase is connected and the application database is responding.' });
   } catch (error: any) {
     console.error('Supabase status check failed:', error);
-    return res.status(503).json({ success: true, connected: false, message: 'Supabase is configured but the database check failed. Verify schema.sql and the Vercel environment variables.' });
+    return res.status(503).json({ success: true, connected: false, message: 'Supabase is configured but the database check failed. Verify supabase/schema_app.sql was run and the Vercel environment variables.' });
   }
 });
 
@@ -1265,7 +1211,6 @@ function requireAnyPermission(perms: Array<keyof typeof DEFAULT_ADMIN_PERMISSION
     next();
   };
 }
-
 // REST API Endpoints
 
 // 0. Authentication & User Management Endpoints
@@ -1501,7 +1446,7 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
   });
 });
 
-app.put('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
+app.put('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
   const data = loadData();
   const user = (data.users || []).find((u: any) => u.id === req.params.id);
   if (!user) {
@@ -1918,7 +1863,7 @@ app.get('/api/store/config', requireAuth, (req: AuthedRequest, res) => {
   const data = loadData();
   const cfg = { ...data.storeConfig };
   cfg.supabase = {
-    status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
+    status: isSupabaseConfigured ? 'connected' : 'disconnected',
     projectUrl: '',
     publishableKey: ''
   };
@@ -1933,7 +1878,7 @@ app.put('/api/store/config', requireAuth, requireAdmin, (req, res) => {
   const config = {
     ...data.storeConfig,
     supabase: {
-      status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
+      status: isSupabaseConfigured ? 'connected' : 'disconnected',
       projectUrl: '',
       publishableKey: ''
     }
@@ -2200,15 +2145,34 @@ app.post('/api/customers/payment', requireAuth, requireAnyPermission(['viewKhata
   res.json({ success: true, customer });
 });
 
-// 5. MS Access Database Integration & Real-Time Sync Engine
-app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
+// 5. Sync status (actual syncing to/from Access is done by the standalone
+// sync_agent2 PC agent talking directly to Supabase's synced_records table -
+// see ../sync_agent2/README.md. This endpoint is read-only reporting.
+//
+// Earlier versions of this file also exposed /api/sync/access-db,
+// /api/sync/export-access and /api/sync/connector-script: a second,
+// independent "push records over HTTP" sync mechanism that assumed a
+// different, fictional Access schema (a single "Inventory" table) than the
+// one sync_agent2 actually uses (Pro/Stock/Customer/etc, see
+// ../sync_agent2/schema_metadata.json). Those endpoints were dead weight
+// left over from before sync_agent2 existed and have been removed - keeping
+// them around risked someone wiring up the wrong sync path.
+app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), async (req, res) => {
   const data = loadData();
   const totalProducts = data.products.length;
   const lowStockCount = data.products.filter((p: any) => p.quantity <= p.minStockAlert).length;
   const outOfStockCount = data.products.filter((p: any) => p.quantity === 0).length;
   const pendingSync = data.products.filter((p: any) => p.syncStatus === 'local_modified' || p.syncStatus === 'pending').length;
   const unSyncedSales = data.sales.filter((s: any) => !s.syncedToAccess).length;
-  const lastSync = data.syncLogs[0]?.timestamp || null;
+
+  let lastDeviceSync: string | null = null;
+  if (isSupabaseConfigured) {
+    try {
+      lastDeviceSync = await latestSyncedRecordTimestamp(['Pro', 'Stock']);
+    } catch (error) {
+      console.warn('Could not read last sync_agent2 timestamp:', error);
+    }
+  }
 
   res.json({
     success: true,
@@ -2219,314 +2183,13 @@ app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), 
       outOfStockCount,
       pendingSync,
       unSyncedSales,
-      lastSync,
+      lastSync: data.syncLogs[0]?.timestamp || null,
+      lastDeviceSync,
       autoSyncEnabled: data.storeConfig.autoSyncEnabled,
       autoSyncIntervalSeconds: data.storeConfig.autoSyncIntervalSeconds,
       recentLogs: data.syncLogs.slice(0, 10)
     }
   });
-});
-
-// MS Access Sync API: Accepts batch records from user's MS Access database (or local ODBC sync agent)
-app.post('/api/sync/access-db', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
-  const data = loadData();
-  const { records, sourceFileName, overwriteMode } = req.body;
-
-  if (!records || !Array.isArray(records)) {
-    return res.status(400).json({ success: false, message: 'Expected array of records from MS Access database' });
-  }
-
-  let addedCount = 0;
-  let updatedCount = 0;
-  let conflictCount = 0;
-
-  for (const raw of records) {
-    // Normalize field names that frequently exist in MS Access tables:
-    // ID, Item_ID, ItemCode, SKU, ItemName, Description, NameUrdu, CatName, Qty, CostPrice, SalePrice, Rack, etc.
-    const accessId = String(raw.accessId || raw.Item_ID || raw.ItemID || raw.ID || raw.id || raw.Code || '').trim();
-    const sku = String(raw.sku || raw.SKU || raw.ItemCode || raw.Code || (accessId ? `ACC-${accessId}` : `SKU-${Date.now()}`)).trim();
-    const barcode = String(raw.barcode || raw.Barcode || raw.UPC || raw.EAN || '');
-    const name = String(raw.name || raw.ItemName || raw.Item_Name || raw.Description || raw.Title || 'Unnamed Electrical Item').trim();
-    const nameUrdu = String(raw.nameUrdu || raw.NameUrdu || raw.UrduTitle || name);
-    const category = String(raw.category || raw.Category || raw.CatName || raw.Department || 'Cables & Accessories').trim();
-    const brand = String(raw.brand || raw.Brand || raw.Manufacturer || raw.Make || 'Standard').trim();
-    const unit = String(raw.unit || raw.Unit || raw.PackUnit || raw.UOM || 'Pcs').trim();
-    const quantity = Math.max(0, Number(raw.quantity ?? raw.Qty ?? raw.StockQty ?? raw.CurrentStock ?? 0));
-    const minStockAlert = Number(raw.minStockAlert ?? raw.MinStock ?? raw.ReorderLevel ?? raw.AlertQty ?? 5);
-    const costPrice = Number(raw.costPrice ?? raw.CostPrice ?? raw.PurchasePrice ?? raw.BuyPrice ?? 0);
-    const salePrice = Number(raw.salePrice ?? raw.SalePrice ?? raw.SellingPrice ?? raw.RetailPrice ?? costPrice * 1.2);
-    const location = String(raw.location || raw.Rack || raw.Shelf || raw.RackNo || 'Shelf 1');
-
-    // Find if already exists in store by accessId, SKU, or name
-    const matchIndex = data.products.findIndex((p: any) => 
-      (accessId && p.accessId === accessId) || 
-      (sku && p.sku.toLowerCase() === sku.toLowerCase()) ||
-      p.name.toLowerCase() === name.toLowerCase()
-    );
-
-    if (matchIndex >= 0) {
-      // Update existing record
-      const existing = data.products[matchIndex];
-      data.products[matchIndex] = {
-        ...existing,
-        accessId: accessId || existing.accessId,
-        sku: sku || existing.sku,
-        barcode: barcode || existing.barcode,
-        name: name || existing.name,
-        nameUrdu: nameUrdu || existing.nameUrdu,
-        category: category || existing.category,
-        brand: brand || existing.brand,
-        unit: unit || existing.unit,
-        quantity: quantity,
-        minStockAlert: minStockAlert || existing.minStockAlert,
-        costPrice: costPrice || existing.costPrice,
-        salePrice: salePrice || existing.salePrice,
-        location: location || existing.location,
-        lastSyncedAt: new Date().toISOString(),
-        syncStatus: 'synced'
-      };
-      updatedCount++;
-    } else {
-      // Insert new product
-      data.products.push({
-        id: `prod-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        accessId: accessId || `${1000 + data.products.length + 1}`,
-        sku,
-        barcode: barcode || `${Math.floor(100000000000 + Math.random() * 900000000000)}`,
-        name,
-        nameUrdu,
-        category,
-        categoryUrdu: category,
-        brand,
-        unit,
-        quantity,
-        minStockAlert,
-        costPrice,
-        salePrice,
-        location,
-        lastSyncedAt: new Date().toISOString(),
-        syncStatus: 'synced',
-        notes: raw.notes || 'Imported from MS Access Database'
-      });
-      addedCount++;
-    }
-  }
-
-  // Mark pending sales as synced
-  data.sales.forEach((s: any) => { s.syncedToAccess = true; });
-
-  const logEntry = {
-    id: `sync-${Date.now()}`,
-    timestamp: new Date().toISOString(),
-    source: (sourceFileName ? 'ms_access_file' : 'realtime_agent') as 'ms_access_file' | 'realtime_agent',
-    recordsProcessed: records.length,
-    recordsAdded: addedCount,
-    recordsUpdated: updatedCount,
-    status: 'success' as const,
-    details: `Synced ${records.length} items from MS Access (${addedCount} added, ${updatedCount} updated). Live store inventory reconciled.`
-  };
-
-  data.syncLogs.unshift(logEntry);
-  saveData(data);
-
-  res.json({
-    success: true,
-    addedCount,
-    updatedCount,
-    totalInventory: data.products.length,
-    log: logEntry
-  });
-});
-
-// Export Current Inventory & Sales back to MS Access SQL / CSV format
-app.get('/api/sync/export-access', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
-  const format = req.query.format || 'csv';
-  const data = loadData();
-
-  if (format === 'sql') {
-    // Generate MS Access SQL Create Table & Insert statements
-    let sql = `-- MS Access SQL Script for Al Haseeb Electric Store\n`;
-    sql += `-- Generated on ${new Date().toISOString()}\n\n`;
-    sql += `CREATE TABLE ElectricInventory (\n`;
-    sql += `  ItemID AUTOINCREMENT PRIMARY KEY,\n`;
-    sql += `  AccessID VARCHAR(50),\n`;
-    sql += `  SKU VARCHAR(50),\n`;
-    sql += `  ItemName VARCHAR(255),\n`;
-    sql += `  Category VARCHAR(100),\n`;
-    sql += `  Brand VARCHAR(100),\n`;
-    sql += `  Unit VARCHAR(50),\n`;
-    sql += `  Quantity INT,\n`;
-    sql += `  MinStockAlert INT,\n`;
-    sql += `  CostPrice CURRENCY,\n`;
-    sql += `  SalePrice CURRENCY,\n`;
-    sql += `  ShelfLocation VARCHAR(50),\n`;
-    sql += `  LastSynced DATETIME\n`;
-    sql += `);\n\n`;
-
-    for (const p of data.products) {
-      const esc = (s: string) => (s || '').replace(/'/g, "''");
-      sql += `INSERT INTO ElectricInventory (AccessID, SKU, ItemName, Category, Brand, Unit, Quantity, MinStockAlert, CostPrice, SalePrice, ShelfLocation, LastSynced) VALUES ('${esc(p.accessId)}', '${esc(p.sku)}', '${esc(p.name)}', '${esc(p.category)}', '${esc(p.brand)}', '${esc(p.unit)}', ${p.quantity}, ${p.minStockAlert}, ${p.costPrice}, ${p.salePrice}, '${esc(p.location)}', NOW());\n`;
-    }
-
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="ElectricStore_Access_Export.sql"');
-    return res.send(sql);
-  }
-
-  // Default CSV format compatible with Microsoft Access "Import Text File" Wizard
-  const headers = ['AccessID', 'SKU', 'Barcode', 'ItemName', 'UrduName', 'Category', 'Brand', 'Unit', 'Quantity', 'MinStockAlert', 'CostPrice', 'SalePrice', 'Location', 'LastSyncedAt'];
-  const csvRows = [headers.join(',')];
-
-  for (const p of data.products) {
-    const sanitize = (val: any) => {
-      const s = String(val ?? '').replace(/"/g, '""');
-      return `"${s}"`;
-    };
-    csvRows.push([
-      sanitize(p.accessId),
-      sanitize(p.sku),
-      sanitize(p.barcode),
-      sanitize(p.name),
-      sanitize(p.nameUrdu),
-      sanitize(p.category),
-      sanitize(p.brand),
-      sanitize(p.unit),
-      p.quantity,
-      p.minStockAlert,
-      p.costPrice,
-      p.salePrice,
-      sanitize(p.location),
-      sanitize(p.lastSyncedAt)
-    ].join(','));
-  }
-
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="AlHaseeb_Access_Inventory.csv"');
-  res.send(csvRows.join('\n'));
-});
-
-// Download Windows Local MS Access Real-time Sync Agent Script (PowerShell / Python)
-app.get('/api/sync/connector-script', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
-  const scriptType = req.query.type || 'powershell';
-  const serverUrl = req.protocol + '://' + req.get('host');
-
-  if (scriptType === 'python') {
-    const pythonScript = `# VoltFlow MS Access Real-Time Sync Agent (Python + pyodbc)
-# Run this on your Windows PC with MS Access to sync your .accdb in real-time
-import time
-import json
-import urllib.request
-import pyodbc # pip install pyodbc
-
-DB_PATH = r"C:\\ElectricStore\\ElectricStore.accdb"
-API_URL = "${serverUrl}/api/sync/access-db"
-SYNC_INTERVAL_SEC = 15
-
-print("Connecting to MS Access Database:", DB_PATH)
-conn_str = f"DRIVER={'{Microsoft Access Driver (*.mdb, *.accdb)}'};DBQ={DB_PATH};"
-
-def sync_records():
-    try:
-        cnxn = pyodbc.connect(conn_str)
-        cursor = cnxn.cursor()
-        cursor.execute("SELECT ID, ItemCode, ItemName, Category, Brand, Unit, Quantity, CostPrice, SalePrice, RackNo FROM Inventory")
-        rows = cursor.fetchall()
-        records = []
-        for r in rows:
-            records.append({
-                "accessId": str(r[0]),
-                "sku": str(r[1]),
-                "name": str(r[2]),
-                "category": str(r[3]),
-                "brand": str(r[4]),
-                "unit": str(r[5]),
-                "quantity": int(r[6] or 0),
-                "costPrice": float(r[7] or 0),
-                "salePrice": float(r[8] or 0),
-                "location": str(r[9] or "Main Shop")
-            })
-        payload = json.dumps({"records": records, "sourceFileName": "ElectricStore.accdb"}).encode('utf-8')
-        req = urllib.request.Request(API_URL, data=payload, headers={'Content-Type': 'application/json'})
-        with urllib.request.urlopen(req) as resp:
-            res = json.loads(resp.read().decode())
-            print(f"[{time.strftime('%X')}] Real-time Sync success: {res.get('addedCount')} added, {res.get('updatedCount')} updated.")
-        cnxn.close()
-    except Exception as e:
-        print("Sync error:", e)
-
-while True:
-    sync_records()
-    time.sleep(SYNC_INTERVAL_SEC)
-`;
-    res.setHeader('Content-Type', 'text/x-python');
-    res.setHeader('Content-Disposition', 'attachment; filename="voltflow_access_sync.py"');
-    return res.send(pythonScript);
-  }
-
-  // Windows PowerShell native script (no Python install needed!)
-  const psScript = `# Al Haseeb Electric Store Native Windows MS Access Real-time Sync Agent
-# Runs natively on Windows 10/11 using PowerShell & ADODB / OLEDB
-param(
-    [string]$DbPath = "C:\\ElectricStore\\ElectricStore.accdb",
-    [string]$ApiUrl = "${serverUrl}/api/sync/access-db",
-    [int]$IntervalSeconds = 30
-)
-
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "   Al Haseeb Electric Store - Real-time MS Access Sync   " -ForegroundColor Yellow
-Write-Host "   Database: $DbPath" -ForegroundColor White
-Write-Host "   Server:   $ApiUrl" -ForegroundColor White
-Write-Host "==========================================================" -ForegroundColor Cyan
-
-function Run-AccessSync {
-    try {
-        if (-not (Test-Path $DbPath)) {
-            Write-Warning "Access Database file not found at $DbPath. Please verify path."
-            return
-        }
-        $conn = New-Object -ComObject ADODB.Connection
-        $conn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$DbPath;Persist Security Info=False;")
-        $rs = New-Object -ComObject ADODB.Recordset
-        $rs.Open("SELECT * FROM Inventory", $conn, 3, 3)
-
-        $items = @()
-        while (-not $rs.EOF) {
-            $item = @{
-                accessId = [string]$rs.Fields.Item("ID").Value
-                sku = [string]$rs.Fields.Item("ItemCode").Value
-                name = [string]$rs.Fields.Item("ItemName").Value
-                category = [string]$rs.Fields.Item("Category").Value
-                quantity = [int]$rs.Fields.Item("Quantity").Value
-                costPrice = [double]$rs.Fields.Item("CostPrice").Value
-                salePrice = [double]$rs.Fields.Item("SalePrice").Value
-            }
-            $items += $item
-            $rs.MoveNext()
-        }
-        $rs.Close()
-        $conn.Close()
-
-        $body = @{
-            records = $items
-            sourceFileName = (Split-Path $DbPath -Leaf)
-        } | ConvertTo-Json -Depth 5
-
-        $response = Invoke-RestMethod -Uri $ApiUrl -Method Post -Body $body -ContentType "application/json"
-        Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] Real-time Sync OK: $($items.Count) records pushed." -ForegroundColor Green
-    }
-    catch {
-        Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] Sync Exception: $_" -ForegroundColor Red
-    }
-}
-
-while ($true) {
-    Run-AccessSync
-    Start-Sleep -Seconds $IntervalSeconds
-}
-`;
-  res.setHeader('Content-Type', 'text/plain');
-  res.setHeader('Content-Disposition', 'attachment; filename="AlHaseeb_Access_Realtime_Sync.ps1"');
-  res.send(psScript);
 });
 
 // Real-time Owner / Mobile Executive analytics
