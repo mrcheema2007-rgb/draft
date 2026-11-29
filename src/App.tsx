@@ -493,6 +493,7 @@ export default function App() {
                 products={products}
                 config={config}
                 lang={lang}
+                isAdmin={isAdmin}
               />
             )}
 

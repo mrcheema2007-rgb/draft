@@ -77,6 +77,7 @@ if (process.env.NODE_ENV === 'production' && SESSION_SECRET.length < 32) {
 }
 const ENV_ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
+const ENV_ADMIN_FULL_NAME = (process.env.ADMIN_FULL_NAME || '').trim();
 
 const DEFAULT_ADMIN_PERMISSIONS = {
   viewDashboard: true,
@@ -878,9 +879,14 @@ const INITIAL_SYNC_LOGS = [
 let cachedData: any = null;
 let storeReady: Promise<void> | null = null;
 let persistenceQueue: Promise<void> = Promise.resolve();
+let dataRevision = 0;
+let lastCloudRefreshAt = 0;
+let cloudRefreshPromise: Promise<void> | null = null;
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-const STATE_TABLE = 'app_state';
+const STATE_TABLE = 'synced_records';
+const APP_STATE_TABLE_NAME = '__al_haseeb_app_state__';
+const WEB_DEVICE_ID = 'ALHASEEB_WEB';
 
 function createDefaultData() {
   return {
@@ -928,32 +934,162 @@ async function supabaseRequest(path: string, init: RequestInit = {}) {
   return response;
 }
 
+function hashRecord(value: unknown): string {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+async function readSyncedRecords(tableName: string, extraParams = ''): Promise<any[]> {
+  const suffix = extraParams ? `&${extraParams}` : '';
+  const response = await supabaseRequest(
+    `${STATE_TABLE}?table_name=eq.${encodeURIComponent(tableName)}&deleted=eq.false&select=record_key,data,row_hash,device_id,updated_at${suffix}`
+  );
+  return await response.json() as any[];
+}
+
+async function upsertSyncedRecords(rows: any[]): Promise<void> {
+  if (!rows.length) return;
+  await supabaseRequest(`${STATE_TABLE}?on_conflict=table_name,record_key`, {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(rows)
+  });
+}
+
+function accessProductsToApp(proRows: any[], stockRows: any[], existing: any[]) {
+  if (!proRows.length) return existing;
+  const stockByCode = new Map<string, number>();
+  for (const row of stockRows) {
+    const code = String(row.data?.Pro_Code ?? '');
+    stockByCode.set(code, (stockByCode.get(code) || 0) + Number(row.data?.Total_Qty || 0));
+  }
+  const existingByAccessId = new Map(existing.map((p: any) => [String(p.accessId || ''), p]));
+  const mapped = proRows.filter((r: any) => !r.deleted).map((r: any) => {
+    const raw = r.data || {};
+    const code = String(raw.Pro_Code ?? r.record_key);
+    const previous: any = existingByAccessId.get(code) || {};
+    return {
+      ...previous,
+      id: previous.id || `access-pro-${code}`,
+      accessId: code,
+      sku: raw.Barcode || previous.sku || code,
+      barcode: raw.Barcode || previous.barcode || '',
+      name: raw.Pro_Name || previous.name || `Product ${code}`,
+      category: raw.Type || previous.category || 'Other',
+      minStockAlert: Number(raw.Re_Order ?? previous.minStockAlert ?? 0),
+      brand: raw.Company || previous.brand || '',
+      unit: raw.Packing ? String(raw.Packing) : (previous.unit || 'Pcs'),
+      quantity: stockByCode.get(code) ?? Number(previous.quantity || 0),
+      costPrice: Number(raw.Purchase ?? previous.costPrice ?? 0),
+      salePrice: Number(raw.Sale ?? previous.salePrice ?? 0),
+      lastSyncedAt: r.updated_at || previous.lastSyncedAt || new Date().toISOString(),
+      syncStatus: 'synced'
+    };
+  });
+  const mappedCodes = new Set(mapped.map((p: any) => String(p.accessId || '')));
+  const appOnlyProducts = existing.filter((p: any) => !p.accessId || !mappedCodes.has(String(p.accessId)));
+  return [...mapped, ...appOnlyProducts];
+}
+
+async function syncEditableProductsToAccess(data: any) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !Array.isArray(data.products)) return;
+  // Keep the Access schema intact: only update existing Pro_Code records and
+  // existing Stock rows. AutoNumber stock rows are created by Access itself.
+  const [proRows, stockRows] = await Promise.all([
+    readSyncedRecords('Pro'),
+    readSyncedRecords('Stock')
+  ]);
+  const proByCode = new Map(proRows.map((r: any) => [String(r.record_key), r.data || {}]));
+  const stockByCode = new Map<string, any[]>();
+  for (const row of stockRows) {
+    const code = String(row.data?.Pro_Code ?? '');
+    const group = stockByCode.get(code) || [];
+    group.push(row);
+    stockByCode.set(code, group);
+  }
+  const updates: any[] = [];
+  for (const product of data.products) {
+    const code = String(product.accessId || '');
+    if (!code || !proByCode.has(code)) continue;
+    const oldPro = proByCode.get(code) || {};
+    const nextPro = {
+      ...oldPro,
+      Pro_Code: Number(code),
+      Pro_Name: product.name ?? oldPro.Pro_Name,
+      Type: product.category ?? oldPro.Type,
+      Re_Order: Number(product.minStockAlert ?? oldPro.Re_Order ?? 0),
+      Company: product.brand ?? oldPro.Company,
+      Sale: Number(product.salePrice ?? oldPro.Sale ?? 0),
+      Purchase: Number(product.costPrice ?? oldPro.Purchase ?? 0),
+      Barcode: product.barcode || product.sku || oldPro.Barcode || ''
+    };
+    updates.push({
+      table_name: 'Pro', record_key: code, data: nextPro,
+      row_hash: hashRecord(nextPro), device_id: WEB_DEVICE_ID, deleted: false
+    });
+    const existingStock = stockByCode.get(code) || [];
+    if (existingStock.length) {
+      existingStock.forEach((stock, index) => {
+        const nextStock = {
+          ...stock.data,
+          Total_Qty: index === 0 ? Number(product.quantity || 0) : 0
+        };
+        updates.push({
+          table_name: 'Stock', record_key: String(stock.record_key), data: nextStock,
+          row_hash: hashRecord(nextStock), device_id: WEB_DEVICE_ID, deleted: false
+        });
+      });
+    }
+  }
+  if (updates.length) await upsertSyncedRecords(updates);
+}
+
 async function initializeStore() {
   if (cachedData) return;
   if (process.env.NODE_ENV === 'production' && (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || SESSION_SECRET.length < 32)) {
     throw new Error('Production requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET (32+ characters).');
   }
   if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const response = await supabaseRequest(`${STATE_TABLE}?id=eq.1&select=payload`);
-    const rows = await response.json() as Array<{ payload: any }>;
+    const rows = await readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1');
     if (rows.length) {
-      cachedData = normalizeData(rows[0].payload);
-      return;
+      cachedData = normalizeData(rows[0].data?.payload || rows[0].data || {});
+    } else {
+      let seed = createDefaultData();
+      // Backward-compatible one-time migration from the earlier app_state schema.
+      try {
+        const legacy = await supabaseRequest('app_state?id=eq.1&select=payload');
+        const legacyRows = await legacy.json() as Array<{ payload: any }>;
+        if (legacyRows.length) seed = normalizeData(legacyRows[0].payload);
+        else if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+      } catch (error) {
+        try {
+          if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+        } catch (fileError) { console.warn('Could not read legacy data_store.json; using starter data.', fileError); }
+        console.info('No readable legacy app_state table; bootstrapping from local seed if available.', error);
+      }
+      cachedData = seed;
+      const payload = { payload: cachedData };
+      await upsertSyncedRecords([{
+        table_name: APP_STATE_TABLE_NAME,
+        record_key: '1',
+        data: payload,
+        row_hash: hashRecord(payload),
+        device_id: WEB_DEVICE_ID,
+        deleted: false
+      }]);
+      console.log('Initialized app state in synced_records.');
     }
-    // One-time bootstrap: import the included JSON data file when present.
-    let seed = createDefaultData();
-    try {
-      if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-    } catch (error) { console.warn('Could not read legacy data_store.json; using starter data.', error); }
-    cachedData = seed;
-    await supabaseRequest(`${STATE_TABLE}?on_conflict=id`, {
-      method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ id: 1, payload: cachedData, updated_at: new Date().toISOString() })
-    });
-    console.log('Initialized Supabase app_state from existing data or starter data.');
+
+    // Access product master and stock are mirrored by the PC sync agent.
+    // Merge them into the web inventory while preserving app-only metadata.
+    const [proRows, stockRows] = await Promise.all([
+      readSyncedRecords('Pro'),
+      readSyncedRecords('Stock')
+    ]);
+    const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
+    if (accessProducts.length) cachedData.products = accessProducts;
+    lastCloudRefreshAt = Date.now();
     return;
   }
-  // Local development fallback only. Vercel production is validated below.
   try {
     if (fs.existsSync(DATA_FILE)) cachedData = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
   } catch (error) { console.error('Error reading local data store:', error); }
@@ -967,17 +1103,52 @@ function loadData() {
 
 function saveData(data: any) {
   cachedData = data;
+  dataRevision += 1;
   if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const snapshot = JSON.stringify({ id: 1, payload: data, updated_at: new Date().toISOString() });
+    const payload = { payload: data };
+    const row = {
+      table_name: APP_STATE_TABLE_NAME,
+      record_key: '1',
+      data: payload,
+      row_hash: hashRecord(payload),
+      device_id: WEB_DEVICE_ID,
+      deleted: false
+    };
     persistenceQueue = persistenceQueue.then(async () => {
-      await supabaseRequest(`${STATE_TABLE}?on_conflict=id`, {
-        method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: snapshot
-      });
-    }).catch((error) => console.error('Supabase persistence failed:', error));
+      await upsertSyncedRecords([row]);
+      await syncEditableProductsToAccess(data);
+    }).catch((error) => console.error('Supabase persistence/sync failed:', error));
   } else if (process.env.NODE_ENV !== 'production') {
     try { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8'); }
     catch (error) { console.error('Error saving local data store:', error); }
   }
+}
+
+async function refreshCloudStateIfStale() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || Date.now() - lastCloudRefreshAt < 15000) return;
+  if (cloudRefreshPromise) return cloudRefreshPromise;
+  cloudRefreshPromise = (async () => {
+    await persistenceQueue;
+    const revisionAtStart = dataRevision;
+    const [stateRows, proRows, stockRows] = await Promise.all([
+      readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1'),
+      readSyncedRecords('Pro'),
+      readSyncedRecords('Stock')
+    ]);
+    if (revisionAtStart !== dataRevision) return;
+    if (stateRows.length) cachedData = normalizeData(stateRows[0].data?.payload || stateRows[0].data || cachedData || {});
+    if (cachedData) {
+      const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
+      if (accessProducts.length) cachedData.products = accessProducts;
+    }
+    lastCloudRefreshAt = Date.now();
+  })().catch((error) => {
+    console.warn('Supabase refresh check failed; continuing with cached data:', error);
+    lastCloudRefreshAt = Date.now();
+  }).finally(() => {
+    cloudRefreshPromise = null;
+  });
+  return cloudRefreshPromise;
 }
 
 // Initialize once per serverless instance before any API handler reads application data.
@@ -985,6 +1156,7 @@ app.use(async (_req, res, next) => {
   try {
     if (!storeReady) storeReady = initializeStore();
     await storeReady;
+    await refreshCloudStateIfStale();
     // Ensure queued Supabase writes finish before the serverless response completes.
     const originalEnd = res.end.bind(res);
     (res as any).end = (...args: any[]) => {
@@ -995,6 +1167,21 @@ app.use(async (_req, res, next) => {
   } catch (error: any) {
     console.error('Database initialization failed:', error);
     res.status(503).json({ success: false, message: 'Database unavailable. Check Supabase environment variables and run supabase/schema.sql.', detail: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+});
+
+// Read-only connection status: credentials remain exclusively in server environment variables.
+app.get('/api/supabase/status', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+      return res.status(503).json({ success: true, connected: false, message: 'Supabase environment variables are missing in Vercel.' });
+    }
+    // A successful query verifies both credentials and the required synced_records table.
+    await supabaseRequest(`${STATE_TABLE}?table_name=eq.${encodeURIComponent(APP_STATE_TABLE_NAME)}&record_key=eq.1&select=record_key`);
+    return res.json({ success: true, connected: true, message: 'Supabase is connected and the application database is responding.' });
+  } catch (error: any) {
+    console.error('Supabase status check failed:', error);
+    return res.status(503).json({ success: true, connected: false, message: 'Supabase is configured but the database check failed. Verify schema.sql and the Vercel environment variables.' });
   }
 });
 
@@ -1174,7 +1361,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!matchedUser) {
       matchedUser = {
         id: `user-admin-${crypto.randomBytes(4).toString('hex')}`,
-        fullName: data.storeConfig?.proprietor || 'Store Administrator',
+        fullName: ENV_ADMIN_FULL_NAME || data.storeConfig?.proprietor || 'Store Administrator',
         username: ENV_ADMIN_USERNAME,
         passwordHash: '',
         role: 'admin',
@@ -1269,10 +1456,11 @@ app.get('/api/users/check-username', requireAuth, requireAdmin, (req, res) => {
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
-  // Explicitly accept ONLY fullName, username, password
+  // Admins may create either Staff or Admin accounts.
   const fullName = String(req.body?.fullName || '').trim();
   const username = normalizeUsername(req.body?.username);
   const password = String(req.body?.password || '');
+  const requestedRole = req.body?.role === 'admin' ? 'admin' : 'staff';
 
   if (fullName.length < 2 || fullName.length > 80) {
     return res.status(400).json({ success: false, message: 'Full Name must be between 2 and 80 characters.' });
@@ -1296,9 +1484,9 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     fullName,
     username,
     passwordHash,
-    role: 'staff', // Always default to staff on creation
-    isActive: true, // Activated automatically
-    permissions: { ...DEFAULT_STAFF_PERMISSIONS },
+    role: requestedRole,
+    isActive: true,
+    permissions: requestedRole === 'admin' ? { ...DEFAULT_ADMIN_PERMISSIONS } : { ...DEFAULT_STAFF_PERMISSIONS },
     createdAt: new Date().toISOString(),
     lastLoginAt: null
   };
@@ -1308,7 +1496,7 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
 
   return res.status(201).json({
     success: true,
-    message: `User "${newUser.fullName}" created successfully as Staff.`,
+    message: `User "${newUser.fullName}" created successfully as ${requestedRole === 'admin' ? 'Admin' : 'Staff'}.`,
     user: sanitizeUser(newUser)
   });
 });
@@ -1326,6 +1514,24 @@ app.put('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
       return res.status(400).json({ success: false, message: 'Full Name must be between 2 and 80 characters.' });
     }
     user.fullName = fullName;
+  }
+
+  if (req.body?.role === 'admin' || req.body?.role === 'staff') {
+    const nextRole = req.body.role;
+    if (req.authUser?.id === user.id && nextRole !== 'admin') {
+      return res.status(400).json({ success: false, message: 'You cannot remove your own administrator access.' });
+    }
+    if (ENV_ADMIN_PASSWORD && normalizeUsername(user.username) === ENV_ADMIN_USERNAME && nextRole !== 'admin') {
+      return res.status(400).json({ success: false, message: 'The environment-managed primary administrator cannot be demoted.' });
+    }
+    if (user.role === 'admin' && nextRole === 'staff') {
+      const activeAdmins = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive);
+      if (activeAdmins.length <= 1) {
+        return res.status(400).json({ success: false, message: 'At least one active administrator must remain.' });
+      }
+    }
+    user.role = nextRole;
+    if (nextRole === 'admin') user.permissions = { ...DEFAULT_ADMIN_PERMISSIONS };
   }
 
   if (user.role !== 'admin' && req.body?.permissions && typeof req.body.permissions === 'object') {
@@ -1376,6 +1582,12 @@ app.patch('/api/users/:id/status', requireAuth, requireAdmin, (req: AuthedReques
   if (user.id === req.authUser.id && !isActive) {
     return res.status(400).json({ success: false, message: 'You cannot deactivate your own active Admin account.' });
   }
+  if (user.role === 'admin' && !isActive) {
+    const activeAdmins = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive);
+    if (activeAdmins.length <= 1) {
+      return res.status(400).json({ success: false, message: 'At least one active administrator must remain.' });
+    }
+  }
 
   user.isActive = isActive;
   saveData(data);
@@ -1400,8 +1612,11 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res
   if (user.id === req.authUser.id) {
     return res.status(400).json({ success: false, message: 'You cannot delete your own logged-in Admin account.' });
   }
+  if (ENV_ADMIN_PASSWORD && user.role === 'admin' && normalizeUsername(user.username) === ENV_ADMIN_USERNAME) {
+    return res.status(400).json({ success: false, message: 'The environment-configured primary administrator cannot be deleted.' });
+  }
   if (user.role === 'admin') {
-    const adminCount = (data.users || []).filter((u: any) => u.role === 'admin').length;
+    const adminCount = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive).length;
     if (adminCount <= 1) {
       return res.status(400).json({ success: false, message: 'Cannot delete the only Admin user.' });
     }
@@ -1702,100 +1917,31 @@ app.get('/api/purchases', requireAuth, requireAnyPermission(['viewDashboard', 'v
 app.get('/api/store/config', requireAuth, (req: AuthedRequest, res) => {
   const data = loadData();
   const cfg = { ...data.storeConfig };
-  if (req.authUser.role !== 'admin' && cfg.supabase) {
-    cfg.supabase = {
-      status: cfg.supabase.status || 'disconnected',
-      projectUrl: '',
-      publishableKey: ''
-    };
-  }
+  cfg.supabase = {
+    status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
+    projectUrl: '',
+    publishableKey: ''
+  };
   res.json({ success: true, config: cfg });
 });
 
 app.put('/api/store/config', requireAuth, requireAdmin, (req, res) => {
   const data = loadData();
-  data.storeConfig = { ...data.storeConfig, ...req.body };
+  const { supabase: _ignoredClientSupabaseConfig, ...safeUpdates } = req.body || {};
+  data.storeConfig = { ...data.storeConfig, ...safeUpdates };
   saveData(data);
-  res.json({ success: true, config: data.storeConfig });
-});
-
-// Supabase Cloud Database Connection Verification Probe
-app.post('/api/supabase/test-connection', requireAuth, requireAdmin, async (req, res) => {
-  const { projectUrl, publishableKey } = req.body;
-
-  if (!projectUrl || !publishableKey) {
-    return res.status(400).json({
-      success: false,
-      status: 'connection_failed',
-      message: 'Both Supabase Project URL and Publishable Key are required.'
-    });
-  }
-
-  const cleanUrl = String(projectUrl).trim().replace(/\/+$/, '');
-  const cleanKey = String(publishableKey).trim();
-
-  // Basic security validation: enforce publishable/anon key only, never service_role
-  if (cleanKey.toLowerCase().includes('service_role') || cleanKey.startsWith('sb_secret_')) {
-    return res.status(400).json({
-      success: false,
-      status: 'connection_failed',
-      message: 'Security warning: Secret or Service Role key detected. Please use the public/anon Publishable Key.'
-    });
-  }
-
-  if (!cleanUrl.startsWith('https://')) {
-    return res.status(400).json({
-      success: false,
-      status: 'connection_failed',
-      message: 'Invalid Supabase Project URL. Must start with https://'
-    });
-  }
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-    const testRes = await fetch(`${cleanUrl}/rest/v1/`, {
-      method: 'GET',
-      headers: {
-        'apikey': cleanKey,
-        'Authorization': `Bearer ${cleanKey}`
-      },
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-
-    if (testRes.ok || testRes.status === 200 || testRes.status === 204) {
-      return res.json({
-        success: true,
-        status: 'connected',
-        message: 'Connected successfully to Supabase! REST API and Row Level Security active.'
-      });
-    } else if (testRes.status === 401 || testRes.status === 403) {
-      return res.status(401).json({
-        success: false,
-        status: 'connection_failed',
-        message: `Authentication failed (HTTP ${testRes.status}). Invalid Publishable Key or unauthorized access.`
-      });
-    } else {
-      const errText = await testRes.text().catch(() => '');
-      return res.status(testRes.status).json({
-        success: false,
-        status: 'connection_failed',
-        message: `Supabase server returned HTTP ${testRes.status}: ${errText.slice(0, 150) || 'Unexpected response'}`
-      });
+  const config = {
+    ...data.storeConfig,
+    supabase: {
+      status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
+      projectUrl: '',
+      publishableKey: ''
     }
-  } catch (err: any) {
-    const isAbort = err.name === 'AbortError';
-    return res.status(500).json({
-      success: false,
-      status: 'connection_failed',
-      message: isAbort 
-        ? 'Connection timed out while trying to reach Supabase project server.'
-        : `Network error: Could not reach Supabase at ${cleanUrl}. Check project URL.`
-    });
-  }
+  };
+  res.json({ success: true, config });
 });
+
+
 
 // 2. Inventory / Products
 app.get('/api/inventory', requireAuth, requireAnyPermission(['viewDashboard', 'viewStock', 'viewLowStock']), (req, res) => {
