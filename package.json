@@ -10,11 +10,15 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "vercel-build": "vite build"
+    "vercel-build": "vite build",
+    "docs:api": "node scripts/generate-api-docs.mjs",
+    "schema:access": "node scripts/generate-access-schema.mjs",
+    "mock:supabase": "node scripts/mock-supabase.mjs",
+    "test:api": "node --import tsx --test scripts/test-api.mjs",
+    "smoke:live": "node scripts/smoke-live.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
-    "@supabase/supabase-js": "^2.45.4",
     "@tailwindcss/vite": "^4.3.3",
     "@types/bcryptjs": "^2.4.6",
     "@vitejs/plugin-react": "^6.1.1",

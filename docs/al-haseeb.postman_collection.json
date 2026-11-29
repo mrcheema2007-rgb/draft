@@ -1,0 +1,2310 @@
+{
+  "info": {
+    "name": "Al Haseeb Electric Store API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Run \"POST /api/auth/login\" first - it stores the token in the {{token}} variable."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "token",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "System",
+      "item": [
+        {
+          "name": "GET /api/health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "health"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Liveness check\n\nNo login required."
+          }
+        },
+        {
+          "name": "GET /api/openapi.json",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/openapi.json",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "openapi.json"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "This API description (OpenAPI 3)\n\nNo login required."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Supabase sync",
+      "item": [
+        {
+          "name": "GET /api/supabase/status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "status"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Check that the server can reach Supabase\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "GET /api/supabase/overview",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/overview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "overview"
+              ],
+              "query": [
+                {
+                  "key": "refresh",
+                  "value": "",
+                  "description": "Bypass the 30-second cache",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Row counts and last-change time per Access table, last agent/web write\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "GET /api/supabase/agent",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/agent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "agent"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "PC sync agent heartbeat (needs the optional agent patch)\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "POST /api/supabase/sync/refresh",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/sync/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "sync",
+                "refresh"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Reload app state and Access products from Supabase now\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "POST /api/supabase/sync/push-products",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/sync/push-products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "sync",
+                "push-products"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Re-push all mapped products to the Pro/Stock mirror\n\nAdministrators only."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "GET /api/auth/status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "status"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Is first-time admin setup needed?\n\nNo login required."
+          }
+        },
+        {
+          "name": "POST /api/auth/setup-admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/setup-admin",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "setup-admin"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Create the first administrator (only when ADMIN_PASSWORD is not set)\n\nNo login required.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Store Administrator\",\n  \"username\": \"admin\",\n  \"password\": \"a-long-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/auth/login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Log in; returns a bearer token and sets a session cookie\n\nNo login required.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"admin\",\n  \"password\": \"your-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.token) pm.collectionVariables.set('token', j.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /api/auth/logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "logout"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Log out and revoke the session\n\nNo login required."
+          }
+        },
+        {
+          "name": "GET /api/auth/me",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "me"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Current user and permissions\n\nAny logged-in user."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "GET /api/users",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "List users\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "GET /api/users/check-username",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/check-username",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "check-username"
+              ],
+              "query": [
+                {
+                  "key": "username",
+                  "value": "",
+                  "description": "Username to test",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Is a username free?\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "POST /api/users",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Create a user\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Ali Khan\",\n  \"username\": \"ali\",\n  \"password\": \"secret123\",\n  \"role\": \"staff\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PUT /api/users/{id}",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Edit name, role and permissions\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Ali Khan\",\n  \"role\": \"staff\",\n  \"permissions\": {\n    \"viewStock\": true,\n    \"viewKhata\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/users/{id}/password",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/:id/password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                ":id",
+                "password"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Reset a password\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"newPassword\": \"new-secret\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/users/{id}/status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/:id/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                ":id",
+                "status"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Activate or deactivate\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"isActive\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/users/{id}",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Delete a user\n\nAdministrators only."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Purchase orders",
+      "item": [
+        {
+          "name": "GET /api/orders/next-number",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/next-number",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "next-number"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Next free order number\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/orders/products",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "products"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Products selectable on an order\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/orders/my",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/my",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "my"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Orders created by the current user\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/orders",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "All orders\n\nAdministrators only."
+          }
+        },
+        {
+          "name": "GET /api/orders/{id}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "One order\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "POST /api/orders",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Submit an order (starts as Pending)\n\nAny logged-in user.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderNumber\": \"PO-0001\",\n  \"generalRemarks\": \"\",\n  \"items\": [\n    {\n      \"itemSource\": \"database\",\n      \"productId\": \"access-pro-12\",\n      \"quantity\": 10,\n      \"remarks\": \"\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/orders/{id}/status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/:id/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                ":id",
+                "status"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Approve / reject / update status\n\nstatus is one of Pending, Approved, Rejected, Processing, Completed.\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"Approved\",\n  \"approvalRemarks\": \"OK\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/orders/{id}/review",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/:id/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                ":id",
+                "review"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Alias of /status used by the Flutter app\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"Approved\",\n  \"approvalRemarks\": \"OK\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Store",
+      "item": [
+        {
+          "name": "GET /api/store/config",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/store/config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "store",
+                "config"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Shop name, address, currency, sync settings\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "PUT /api/store/config",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/store/config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "store",
+                "config"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Update shop settings\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"shopName\": \"Al Haseeb Electric Store\",\n  \"phone\": \"+92 300 0000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/config",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/config",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "config"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Alias of /api/store/config used by the Flutter app\n\nAny logged-in user."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Inventory (app state)",
+      "item": [
+        {
+          "name": "GET /api/inventory",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/inventory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "inventory"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, SKU, barcode, brand",
+                  "disabled": true
+                },
+                {
+                  "key": "category",
+                  "value": "",
+                  "description": "Category or All",
+                  "disabled": true
+                },
+                {
+                  "key": "lowStock",
+                  "value": "",
+                  "description": "Only items at/below reorder level",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Products (Access mirror merged with app-only products)\n\nAdministrators, or staff with any of: viewDashboard, viewStock, viewLowStock."
+          }
+        },
+        {
+          "name": "GET /api/products",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Alias of /api/inventory used by the Flutter app\n\nAdministrators, or staff with any of: viewDashboard, viewStock, viewLowStock."
+          }
+        },
+        {
+          "name": "POST /api/inventory",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/inventory",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "inventory"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Add a product\n\nAdministrators, or staff with any of: viewStock.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Copper Cable 3/29\",\n  \"category\": \"Cables\",\n  \"brand\": \"Fast\",\n  \"quantity\": 20,\n  \"minStockAlert\": 5,\n  \"costPrice\": 1500,\n  \"salePrice\": 1800\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PUT /api/inventory/{id}",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/inventory/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "inventory",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Edit a product (mapped Access products are written back to Supabase)\n\nAdministrators, or staff with any of: viewStock.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"salePrice\": 1850,\n  \"quantity\": 18\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/inventory/{id}",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/inventory/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "inventory",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Delete a product\n\nAdministrators, or staff with any of: viewStock."
+          }
+        },
+        {
+          "name": "POST /api/inventory/quick-stock",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/inventory/quick-stock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "inventory",
+                "quick-stock"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Add or remove stock quickly\n\nAdministrators, or staff with any of: viewStock.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"access-pro-12\",\n  \"changeAmount\": -2,\n  \"reason\": \"damaged\",\n  \"note\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sales (app state)",
+      "item": [
+        {
+          "name": "GET /api/sales",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sales",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sales"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Bills created in the app\n\nAdministrators, or staff with any of: viewDashboard, viewBills."
+          }
+        },
+        {
+          "name": "POST /api/sales",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sales",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sales"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Create a bill and deduct stock\n\nAdministrators, or staff with any of: viewBills.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"access-pro-12\",\n      \"quantity\": 2,\n      \"unitPrice\": 1800\n    }\n  ],\n  \"customerName\": \"Walk-in\",\n  \"paymentType\": \"cash\",\n  \"discount\": 0,\n  \"tax\": 0,\n  \"amountPaid\": 3600,\n  \"cashier\": \"ali\",\n  \"notes\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/customers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Customers / khata (app state)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "POST /api/customers/payment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/customers/payment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "customers",
+                "payment"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Record a khata payment\n\nAdministrators, or staff with any of: viewKhata.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"cust-1\",\n  \"amount\": 5000,\n  \"paymentMethod\": \"cash\",\n  \"notes\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/suppliers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/suppliers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "suppliers"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Suppliers / payables (app state)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/purchases",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "purchases"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Purchase bills (app state)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/analytics",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/analytics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "analytics"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Dashboard metrics\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/metrics",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/metrics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "metrics"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Alias of /api/analytics used by the Flutter app\n\nAny logged-in user."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Legacy Access tools",
+      "item": [
+        {
+          "name": "GET /api/sync/status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sync/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sync",
+                "status"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Local sync status\n\nAdministrators, or staff with any of: canSyncData."
+          }
+        },
+        {
+          "name": "POST /api/sync/access-db",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sync/access-db",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sync",
+                "access-db"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Import records exported from Access\n\nAdministrators, or staff with any of: canSyncData.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"records\": [],\n  \"sourceFileName\": \"export.json\",\n  \"overwriteMode\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/sync/export-access",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sync/export-access",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sync",
+                "export-access"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Export app data for Access\n\nAdministrators, or staff with any of: canSyncData."
+          }
+        },
+        {
+          "name": "GET /api/sync/connector-script",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/sync/connector-script",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "sync",
+                "connector-script"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "Download the legacy PowerShell connector\n\nAdministrators, or staff with any of: canSyncData."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Supabase mirror tables",
+      "item": [
+        {
+          "name": "GET /api/supabase/tables",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "description": "List the Access tables you may read, with columns, key format and write flags\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/supabase/tables/{table}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables/:table",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables",
+                ":table"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "Rows per page, 1-500 (default 50)",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "Rows to skip",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Case-insensitive text search over the first 6 text columns",
+                  "disabled": true
+                },
+                {
+                  "key": "filter",
+                  "value": "",
+                  "description": "Repeatable: Column:op:value. op = eq, neq, gt, gte, lt, lte, like, in (in uses | between values). Numeric/boolean columns support eq, neq, in only.",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "",
+                  "description": "Column:asc|desc, comma separated (max 3)",
+                  "disabled": true
+                },
+                {
+                  "key": "since",
+                  "value": "",
+                  "description": "ISO timestamp - only rows changed after it",
+                  "disabled": true
+                },
+                {
+                  "key": "includeDeleted",
+                  "value": "",
+                  "description": "Admin only: include tombstoned rows",
+                  "disabled": true
+                }
+              ],
+              "variable": [
+                {
+                  "key": "table",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "List rows of one Access table\n\nExample: /api/supabase/tables/Pro?search=cable&filter=Type:eq:Cables&sort=Pro_Name:asc&limit=20\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "GET /api/supabase/tables/{table}/{key}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables/:table/:key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables",
+                ":table",
+                ":key"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "table",
+                  "value": ""
+                },
+                {
+                  "key": "key",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "One row by primary key\n\nComposite keys are joined with \"|\" and must be URL-encoded (%7C).\n\nAny logged-in user."
+          }
+        },
+        {
+          "name": "POST /api/supabase/tables/{table}",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables/:table",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables",
+                ":table"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "table",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Create a row (admin; allow-listed tables whose key is NOT an AutoNumber)\n\nTables with an AutoNumber key (e.g. Pro, Stock, Customer) return 409: create those in Access.\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": {\n    \"Pro_Code\": 1,\n    \"Purchase_Price\": 100,\n    \"Sale_Price\": 120\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/supabase/tables/{table}/{key}",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables/:table/:key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables",
+                ":table",
+                ":key"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "table",
+                  "value": ""
+                },
+                {
+                  "key": "key",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Update columns of an existing row (admin; allow-listed tables). Applied to Access by the PC agent on its next cycle.\n\nComposite keys are joined with \"|\" and must be URL-encoded (%7C). Uses compare-and-set: returns 409 if the row changed since it was read.\n\nAdministrators only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": {\n    \"Sale\": 1850\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "DELETE /api/supabase/tables/{table}/{key}",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/supabase/tables/:table/:key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "supabase",
+                "tables",
+                ":table",
+                ":key"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "table",
+                  "value": ""
+                },
+                {
+                  "key": "key",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Tombstone a row (admin; only when MIRROR_ALLOW_DELETE=true)\n\nComposite keys are joined with \"|\" and must be URL-encoded (%7C).\n\nAdministrators only."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Al Haseeb (from Access)",
+      "item": [
+        {
+          "name": "GET /api/access/products",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "products"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, company, barcode, category, code",
+                  "disabled": true
+                },
+                {
+                  "key": "category",
+                  "value": "",
+                  "description": "Exact category (Pro.Type)",
+                  "disabled": true
+                },
+                {
+                  "key": "lowStock",
+                  "value": "",
+                  "description": "Only quantity <= reorder level",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "1-500 (default 100)",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Products with stock quantity (Pro + Stock)\n\nAdministrators, or staff with any of: viewDashboard, viewStock, viewLowStock."
+          }
+        },
+        {
+          "name": "GET /api/access/customers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "customers"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, phone, mobile, city, code",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Customers (Access Customer table)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/access/suppliers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/suppliers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "suppliers"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, owner, phone, city, code",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Suppliers (Access Party table)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/access/sales",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/sales",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "sales"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD (inclusive)",
+                  "disabled": true
+                },
+                {
+                  "key": "customerCode",
+                  "value": "",
+                  "description": "Customer.Code",
+                  "disabled": true
+                },
+                {
+                  "key": "invNo",
+                  "value": "",
+                  "description": "Exact invoice number",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "1-500 (default 50)",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Sales invoices (SInv), newest first\n\nAdministrators, or staff with any of: viewDashboard, viewBills."
+          }
+        },
+        {
+          "name": "GET /api/access/sales/{invNo}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/sales/:invNo",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "sales",
+                ":invNo"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "invNo",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "One sales invoice with its line items (SRec)\n\nAdministrators, or staff with any of: viewDashboard, viewBills."
+          }
+        },
+        {
+          "name": "GET /api/access/purchases",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/purchases",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "purchases"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "party",
+                  "value": "",
+                  "description": "Party name contains",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Purchase invoices (PInv), newest first\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/access/purchases/{id}",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/purchases/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "purchases",
+                ":id"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "One purchase invoice with its line items (PRec)\n\nAdministrators, or staff with any of: viewDashboard, viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/access/expenses",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/expenses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "expenses"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "account",
+                  "value": "",
+                  "description": "Account contains",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "",
+                  "description": "Type contains",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Expenses (Exp), newest first\n\nAdministrators, or staff with any of: viewKhata."
+          }
+        },
+        {
+          "name": "GET /api/access/summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/access/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "access",
+                "summary"
+              ],
+              "query": [
+                {
+                  "key": "startDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                },
+                {
+                  "key": "endDate",
+                  "value": "",
+                  "description": "YYYY-MM-DD",
+                  "disabled": true
+                }
+              ],
+              "variable": []
+            },
+            "description": "Dashboard totals for a date range (default: today in the shop time zone)\n\nAdministrators, or staff with any of: viewDashboard."
+          }
+        }
+      ]
+    }
+  ]
+}
