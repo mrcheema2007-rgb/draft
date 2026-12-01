@@ -9,7 +9,7 @@
 ## 1. Create and configure Supabase
 1. Create a Supabase project.
 2. Open **SQL Editor** and run `supabase/schema.sql`.
-3. Run `supabase/migrations/20261201_readonly_users_admin_orders.sql`.
+3. Run `supabase/migrations/20261201_readonly_users_admin_orders.sql`, then `supabase/migrations/20261202_full_access_table_mirror.sql`, then `supabase/migrations/20261203_email_admin_registration.sql`.
 4. In **Authentication → Settings**, keep password minimum at 6 or higher. The supplied bootstrap password is `Admin@1234` because Supabase Auth rejects a four-character password such as `1234`.
 5. In Edge Function secrets, set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Set `WEB_ORIGIN` to your exact Vercel production origin, e.g. `https://your-project.vercel.app`.
 6. Deploy the function:
@@ -18,13 +18,13 @@
    ```
 7. From a trusted machine with Node.js, create the first admin once:
    ```bash
-   SUPABASE_URL=https://YOUR_PROJECT.supabase.co SUPABASE_SERVICE_ROLE_KEY=YOUR_SECRET node scripts/create-default-admin.mjs
+   SUPABASE_URL=https://YOUR_PROJECT.supabase.co SUPABASE_SERVICE_ROLE_KEY=YOUR_SECRET $env:ADMIN_EMAIL='owner@example.com'; $env:ADMIN_PASSWORD='Use-A-Strong-Password'; $env:ADMIN_NAME='Store Administrator'; node scripts/create-default-admin.mjs
    ```
    On PowerShell:
    ```powershell
    $env:SUPABASE_URL='https://YOUR_PROJECT.supabase.co'
    $env:SUPABASE_SERVICE_ROLE_KEY='YOUR_SECRET'
-   node scripts/create-default-admin.mjs
+   $env:ADMIN_EMAIL='owner@example.com'; $env:ADMIN_PASSWORD='Use-A-Strong-Password'; $env:ADMIN_NAME='Store Administrator'; node scripts/create-default-admin.mjs
    ```
    Initial username: `admin`. Initial password: `Admin@1234`. The first login forces a password change. Never commit the service-role key.
 
@@ -81,3 +81,17 @@ Set the same two `VITE_` Supabase variables in a local `.env.local` file. The Vi
 - Reader write permissions are revoked for all Access-mirror tables.
 - User creation, reset, activation/deactivation and deletion happen inside the admin-only Edge Function, which verifies the caller's active admin profile.
 - The Edge Function service-role key and PC agent service-role key are secrets. Do not add them to Git or the browser bundle.
+
+
+## Full Access table synchronization (updated 2026-12-02)
+
+The Windows sync agent now discovers every user table in the Access file instead of reading only a fixed subset. It synchronizes the app-facing normalized collections (products, customers, suppliers, sales, purchases, ledgers, expenses, accounts and stock movements) and also stores a read-only full-fidelity mirror of every physical Access table in `public.access_table_rows`. The admin website includes **Administration → Access Database Tables** to browse this mirror.
+
+Before syncing, run `supabase/migrations/20261202_full_access_table_mirror.sql` in the Supabase SQL Editor. Then update the Windows agent from this project ZIP and run `python main.py --diagnose`, `python main.py --dry-run`, and `python main.py --once`. Leave the agent running for continuous updates.
+
+The Access `Fees` table includes legacy login credentials. The sync agent intentionally removes columns whose names indicate passwords, secrets, or hashes before uploading. It mirrors safe fields such as usernames and account flags, but does not create Supabase Auth accounts automatically. Create/reset website login credentials in the website's User Management screen. No passwords should be stored or exposed in the browser.
+
+## Email login and administrator-managed users
+The web login now uses a real email address and password through Supabase Auth. If `user_profiles` is empty, the first signed-in/confirmed account can bootstrap the first administrator. After that, public admin setup is closed; only an active administrator can create additional staff/reader accounts from User Management. Each added user receives a real email-based Supabase Auth account. Configure Supabase Auth email confirmation and SMTP according to your desired signup policy.
+
+If you previously created the legacy placeholder admin (`admin@users.alhaseeb-store.invalid`), run `scripts/create-default-admin.mjs` once from a trusted computer with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` set. It upgrades the existing admin to the real email login. Never put the service-role key in Vercel.

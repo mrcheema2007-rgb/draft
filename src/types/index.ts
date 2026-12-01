@@ -164,6 +164,7 @@ export interface AppUser {
   id: string;
   fullName: string;
   username: string;
+  email?: string;
   role: UserRole;
   isActive: boolean;
   permissions: UserPermissions;
@@ -216,5 +217,6 @@ export type FlutterTab =
   | 'my_orders'
   | 'admin_orders'
   | 'users'
+  | 'access_data'
   | 'flutter_code'
   | 'settings';

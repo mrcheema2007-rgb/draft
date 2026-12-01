@@ -19,3 +19,15 @@
 
 ## Important validation
 This environment did not have the npm dependencies available and package installation timed out, so `npm run build` could not be completed here. Run `npm ci` and `npm run build` in your development machine or Vercel before production. Also test reader/admin access using separate accounts after applying the SQL migration.
+
+
+## Full Access table synchronization (updated 2026-12-02)
+
+The Windows sync agent now discovers every user table in the Access file instead of reading only a fixed subset. It synchronizes the app-facing normalized collections (products, customers, suppliers, sales, purchases, ledgers, expenses, accounts and stock movements) and also stores a read-only full-fidelity mirror of every physical Access table in `public.access_table_rows`. The admin website includes **Administration → Access Database Tables** to browse this mirror.
+
+Before syncing, run `supabase/migrations/20261202_full_access_table_mirror.sql` in the Supabase SQL Editor. Then update the Windows agent from this project ZIP and run `python main.py --diagnose`, `python main.py --dry-run`, and `python main.py --once`. Leave the agent running for continuous updates.
+
+The Access `Fees` table includes legacy login credentials. The sync agent intentionally removes columns whose names indicate passwords, secrets, or hashes before uploading. It mirrors safe fields such as usernames and account flags, but does not create Supabase Auth accounts automatically. Create/reset website login credentials in the website's User Management screen. No passwords should be stored or exposed in the browser.
+
+## Authentication update
+The website uses email/password Supabase Auth. The first admin is bootstrapped only while the profile table is empty; subsequent user creation is restricted to active admins and uses real email addresses. Apply `supabase/migrations/20261203_email_admin_registration.sql` and deploy the updated `admin-users` Edge Function. Existing legacy placeholder admins must be upgraded using the trusted `scripts/create-default-admin.mjs` procedure in the deployment guide.

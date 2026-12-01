@@ -54,6 +54,22 @@ export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestIn
       const metrics = { todayBills, todayRevenue:sum(todayBills,'totalAmount'), todayProfit:sum(todayBills,'profit'), todayBillsCount:todayBills.length, totalSalesRevenue:sum(sales,'totalAmount'), totalProfitEarned:sum(sales,'profit'), totalPurchasesValue:0, totalStockItems:products.length, totalStockCostValue:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*(Number(x.costPrice)||0),0), totalStockRetailValue:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*(Number(x.salePrice)||0),0), potentialProfit:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*((Number(x.salePrice)||0)-(Number(x.costPrice)||0)),0), totalPartyPayable:suppliers.reduce((n:number,x:any)=>n+(Number(x.balancePayable)||0),0), totalCustomerDue:sum((c.data||[]).map((x:any)=>x.data),'balanceDue'), lowStockCount:lowStockItems.length, lowStockItems, invoicesStats:{totalBilled:sum(sales,'totalAmount'),totalPaid:sum(sales,'amountPaid'),totalUnpaid:sum(sales,'balanceDue'),count:sales.length}, suppliers, purchases:[] };
       return ok({ success:true, metrics });
     }
+    if (path === '/api/access-tables' && method === 'GET') {
+      const { data, error } = await supabase.from('access_table_rows').select('table_name');
+      if (error) throw error;
+      const counts = new Map<string, number>();
+      for (const row of data || []) counts.set(row.table_name, (counts.get(row.table_name) || 0) + 1);
+      return ok({ success:true, tables:Array.from(counts, ([name,count]) => ({ name, count })).sort((a,b) => a.name.localeCompare(b.name)) });
+    }
+    const accessTableMatch = path.match(/^\/api\/access-tables\/([^/]+)$/);
+    if (accessTableMatch && method === 'GET') {
+      const tableName = decodeURIComponent(accessTableMatch[1]);
+      const page = Math.max(0, Number(url.searchParams.get('page') || 0));
+      const pageSize = Math.min(200, Math.max(1, Number(url.searchParams.get('pageSize') || 100)));
+      const { data, error } = await supabase.from('access_table_rows').select('record_key,data').eq('table_name', tableName).order('record_key').range(page * pageSize, page * pageSize + pageSize - 1);
+      if (error) throw error;
+      return ok({ success:true, table:tableName, rows:(data || []).map((r:any) => ({ id:r.record_key, ...r.data })), page, pageSize });
+    }
     if (path === '/api/sync/status') return ok({ success:true, status:'agent-managed', message:'Synchronization runs on the Windows PC agent.' });
     if (path === '/api/store/config' && method === 'PUT') return fail('Store configuration is read-only in the web application. Change it in Access.', 403);
 

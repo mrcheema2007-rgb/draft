@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "alhaseeb-electric-store",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "sync:once": "python3 sync_agent/agent.py --once"
+    "sync:once": "python main.py --once"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

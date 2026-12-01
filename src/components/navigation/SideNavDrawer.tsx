@@ -347,6 +347,15 @@ export const SideNavDrawer: React.FC<Props> = ({
                 Administration
               </div>
               <button
+                onClick={() => handleNavMobile('access_data')}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all select-none ${
+                  flutterTab === 'access_data' ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold' : 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
+                }`}
+              >
+                <div className="flex items-center gap-2.5"><Database className="w-4 h-4 text-amber-400"/><span>Access Database Tables</span></div>
+                <ChevronRight className="w-3.5 h-3.5 opacity-60"/>
+              </button>
+              <button
                 onClick={() => handleNavMobile('users')}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all select-none ${
                   flutterTab === 'users'

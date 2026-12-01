@@ -27,6 +27,7 @@ import { SideNavDrawer } from './components/navigation/SideNavDrawer';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { UserManagementView } from './components/users/UserManagementView';
+import { AccessTablesView } from './components/AccessTablesView';
 import { CreateOrderView } from './components/orders/CreateOrderView';
 import { MyOrdersView } from './components/orders/MyOrdersView';
 import { AdminOrderManagementView } from './components/orders/AdminOrderManagementView';
@@ -314,6 +315,7 @@ export default function App() {
   const hasAnyScreenAccess = true;
   const isStandaloneTab =
     flutterTab === 'users' ||
+    flutterTab === 'access_data' ||
     flutterTab === 'create_order' ||
     flutterTab === 'my_orders' ||
     flutterTab === 'admin_orders';
@@ -327,7 +329,8 @@ export default function App() {
     create_order: 'Create Purchase Order',
     my_orders: 'My Orders',
     admin_orders: 'Order Management',
-    users: 'User Management'
+    users: 'User Management',
+    access_data: 'Access Database Tables'
   };
 
   // Primary Cross-Platform Workspace Content (Responsive Desktop Sidebar + Mobile/Tablet App)
@@ -471,6 +474,8 @@ export default function App() {
                 showToast={showToast}
               />
             )}
+
+            {flutterTab === 'access_data' && isAdmin && <AccessTablesView authFetch={authFetch} />}
           </>
         )}
       </main>
