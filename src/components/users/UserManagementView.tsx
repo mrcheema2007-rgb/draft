@@ -54,7 +54,6 @@ export const UserManagementView: React.FC<Props> = ({
   const [addFullName, setAddFullName] = useState('');
   const [addUsername, setAddUsername] = useState('');
   const [addPassword, setAddPassword] = useState('');
-  const [addRole, setAddRole] = useState<'staff' | 'admin'>('staff');
   const [showAddPassword, setShowAddPassword] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
@@ -67,7 +66,6 @@ export const UserManagementView: React.FC<Props> = ({
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
   const [editFullName, setEditFullName] = useState('');
-  const [editRole, setEditRole] = useState<'staff' | 'admin'>('staff');
   const [editPermissions, setEditPermissions] = useState<UserPermissions>({
     viewDashboard: true,
     viewBills: true,
@@ -147,7 +145,6 @@ export const UserManagementView: React.FC<Props> = ({
     setAddFullName('');
     setAddUsername('');
     setAddPassword('');
-    setAddRole('staff');
     setShowAddPassword(false);
     setAddError(null);
     setUsernameCheck({ checking: false, available: null, message: '' });
@@ -186,8 +183,7 @@ export const UserManagementView: React.FC<Props> = ({
         body: JSON.stringify({
           fullName: trimmedName,
           username: trimmedUser,
-          password: addPassword,
-          role: addRole
+          password: addPassword
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -211,7 +207,6 @@ export const UserManagementView: React.FC<Props> = ({
   const openEditModal = (u: AppUser) => {
     setEditingUser(u);
     setEditFullName(u.fullName);
-    setEditRole(u.role);
     setEditPermissions({ ...u.permissions });
     setEditError(null);
   };
@@ -234,8 +229,7 @@ export const UserManagementView: React.FC<Props> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: trimmedName,
-          role: editRole,
-          permissions: editRole === 'staff' ? editPermissions : undefined
+          permissions: editingUser.role === 'staff' ? editPermissions : undefined
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -404,7 +398,7 @@ export const UserManagementView: React.FC<Props> = ({
         <div className="py-12 px-4 text-center bg-white rounded-2xl border border-slate-200 space-y-2">
           <Users className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm font-bold text-slate-700">No user accounts found</p>
-          <p className="text-xs text-slate-500">Tap "+ Add User" to create a Staff or Admin login.</p>
+          <p className="text-xs text-slate-500">Tap "+ Add User" to create a Staff login.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -528,8 +522,8 @@ export const UserManagementView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setDeletingUser(u)}
-                    disabled={isSelf}
-                    title={isSelf ? 'You cannot delete your own account' : 'Delete User'}
+                    disabled={isSelf || isAdmin}
+                    title={isAdmin ? 'Admin account cannot be deleted here' : 'Delete User'}
                     className="min-h-[40px] px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -610,18 +604,6 @@ export const UserManagementView: React.FC<Props> = ({
                     {usernameCheck.message}
                   </p>
                 )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">Account Role</label>
-                <select
-                  value={addRole}
-                  onChange={(e) => setAddRole(e.target.value as 'staff' | 'admin')}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="staff">Staff — limited permissions</option>
-                  <option value="admin">Admin — full access and user management</option>
-                </select>
               </div>
 
               <div>
@@ -706,19 +688,7 @@ export const UserManagementView: React.FC<Props> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">Account Role</label>
-                <select
-                  value={editRole}
-                  onChange={(e) => setEditRole(e.target.value as 'staff' | 'admin')}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-sm text-slate-900"
-                >
-                  <option value="staff">Staff</option>
-                  <option value="admin">Administrator</option>
-                </select>
-              </div>
-
-              {editRole === 'staff' && (
+              {editingUser.role === 'staff' && (
                 <div className="space-y-2">
                   <div className="text-xs font-bold text-slate-800">
                     Staff Feature Permissions

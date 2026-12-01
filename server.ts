@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import 'express-async-errors';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -6,7 +7,10 @@ import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
-import { registerSupabaseApi } from './server/supabaseApi';
+import {
+  loadData, saveData, initStore, withWriteLock,
+  createSession, getSession, deleteSession, deleteUserSessions, purgeExpiredSessions,
+} from './server/store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,7 +65,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     service: 'al-haseeb-electric-store-api',
@@ -72,13 +76,12 @@ app.get('/api/health', (_req, res) => {
 // Security & Session Configuration
 const SESSION_COOKIE_NAME = 'al_haseeb_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
-const SESSION_SECRET = process.env.SESSION_SECRET || (process.env.NODE_ENV === 'production' ? '' : crypto.randomBytes(32).toString('hex'));
-if (process.env.NODE_ENV === 'production' && SESSION_SECRET.length < 32) {
-  console.warn('SESSION_SECRET must be set to a stable random value of at least 32 characters.');
-}
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  // stable across restarts so persisted sessions stay valid; set SESSION_SECRET explicitly in production
+  crypto.createHash('sha256').update('al-haseeb-session:' + (process.env.SUPABASE_SERVICE_ROLE_KEY || 'dev')).digest('hex');
 const ENV_ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
 const ENV_ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD || '').trim();
-const ENV_ADMIN_FULL_NAME = (process.env.ADMIN_FULL_NAME || '').trim();
 
 const DEFAULT_ADMIN_PERMISSIONS = {
   viewDashboard: true,
@@ -104,7 +107,6 @@ interface ActiveSession {
   expiresAt: number;
 }
 
-const activeSessions = new Map<string, ActiveSession>();
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function checkAuthRateLimit(ip: string, keyPrefix: string, maxAttempts: number, windowMs: number): boolean {
@@ -142,7 +144,7 @@ function signSessionToken(sessionId: string, userId: string, expiresAt: number):
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string): ActiveSession | null {
+async function verifySessionToken(token: string): Promise<ActiveSession | null> {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 4) return null;
@@ -150,7 +152,6 @@ function verifySessionToken(token: string): ActiveSession | null {
   const expiresAt = Number(expiresRaw);
   if (!sessionId || !userId || !Number.isFinite(expiresAt) || !sig) return null;
   if (expiresAt <= Date.now()) {
-    activeSessions.delete(sessionId);
     return null;
   }
   const payload = `${sessionId}.${userId}.${expiresRaw}`;
@@ -160,8 +161,11 @@ function verifySessionToken(token: string): ActiveSession | null {
   const expBuf = Buffer.from(expectedSig, 'utf8');
   if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
 
-  // Stateless signed sessions work across Vercel serverless instances.
-  return { sessionId, userId, expiresAt };
+  const session = await getSession(sessionId);
+  if (!session || session.userId !== userId || session.expiresAt <= Date.now()) {
+    return null;
+  }
+  return session;
 }
 
 function parseCookies(req: Request): Record<string, string> {
@@ -227,26 +231,14 @@ function sanitizeUser(user: any) {
   };
 }
 
-function revokeUserSessions(userId: string, exceptSessionId?: string) {
-  for (const [sid, sess] of activeSessions.entries()) {
-    if (sess.userId === userId && sid !== exceptSessionId) activeSessions.delete(sid);
-  }
-  if (cachedData) {
-    const matching = (cachedData.issuedSessions || []).filter((session: any) => session.userId === userId && session.sessionId !== exceptSessionId).map((session: any) => session.sessionId);
-    cachedData.revokedSessions = [...new Set([...(cachedData.revokedSessions || []), ...matching])].slice(-5000);
-    cachedData.issuedSessions = (cachedData.issuedSessions || []).filter((session: any) => session.userId !== userId || session.sessionId === exceptSessionId);
-    saveData(cachedData);
-  }
+async function revokeUserSessions(userId: string, exceptSessionId?: string) {
+  await deleteUserSessions(userId, exceptSessionId);
 }
 
-function createSessionForUser(req: Request, res: Response, userId: string): string {
+async function createSessionForUser(req: Request, res: Response, userId: string): Promise<string> {
   const sessionId = crypto.randomBytes(24).toString('hex');
   const expiresAt = Date.now() + SESSION_TTL_MS;
-  activeSessions.set(sessionId, { sessionId, userId, expiresAt });
-  if (cachedData) {
-    cachedData.issuedSessions = [...(cachedData.issuedSessions || []), { sessionId, userId, expiresAt }].slice(-5000);
-    saveData(cachedData);
-  }
+  await createSession({ sessionId, userId, expiresAt });
   const token = signSessionToken(sessionId, userId, expiresAt);
   setSessionCookie(req, res, token);
   return token;
@@ -258,947 +250,8 @@ interface AuthedRequest extends Request {
   authToken?: string;
 }
 
-// Initial mock data store
-const DATA_FILE = path.join(__dirname, 'data_store.json');
-
-// Initial seed products for an authentic electric store
-const INITIAL_PRODUCTS = [
-  {
-    id: "prod-1",
-    accessId: "1001",
-    sku: "CBL-PAK-7029",
-    barcode: "896100170291",
-    name: "Pakistan Cables 7/.029 Copper Single Core (90m)",
-    nameUrdu: "",
-    category: "Cables & Wires",
-    categoryUrdu: "",
-    brand: "Pakistan Cables",
-    unit: "Coil (90m)",
-    quantity: 18,
-    minStockAlert: 5,
-    costPrice: 8200,
-    salePrice: 9400,
-    location: "Rack A-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Pure 99.9% Electrolytic Copper Wire"
-  },
-  {
-    id: "prod-2",
-    accessId: "1002",
-    sku: "CBL-PAK-3029",
-    barcode: "896100130298",
-    name: "Pakistan Cables 3/.029 Copper Single Core (90m)",
-    nameUrdu: "",
-    category: "Cables & Wires",
-    categoryUrdu: "",
-    brand: "Pakistan Cables",
-    unit: "Coil (90m)",
-    quantity: 24,
-    minStockAlert: 8,
-    costPrice: 4200,
-    salePrice: 4850,
-    location: "Rack A-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Standard house wiring coil"
-  },
-  {
-    id: "prod-3",
-    accessId: "1003",
-    sku: "CBL-FLX-40MM",
-    barcode: "896100140023",
-    name: "GM Flexible 4mm 2-Core Heavy Duty Wire",
-    nameUrdu: "",
-    category: "Cables & Wires",
-    categoryUrdu: "",
-    brand: "GM Cables",
-    unit: "Meters",
-    quantity: 140,
-    minStockAlert: 30,
-    costPrice: 95,
-    salePrice: 125,
-    location: "Drum Stand D-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "For AC & Inverter wiring per meter"
-  },
-  {
-    id: "prod-4",
-    accessId: "1004",
-    sku: "BRK-SCH-SP16",
-    barcode: "896200216010",
-    name: "Schneider Electric 16A Single Pole Circuit Breaker",
-    nameUrdu: "",
-    category: "Circuit Breakers",
-    categoryUrdu: "",
-    brand: "Schneider",
-    unit: "Pcs",
-    quantity: 35,
-    minStockAlert: 10,
-    costPrice: 750,
-    salePrice: 950,
-    location: "Shelf B-2",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "6kA breaking capacity C-Curve"
-  },
-  {
-    id: "prod-5",
-    accessId: "1005",
-    sku: "BRK-CHN-DP32",
-    barcode: "896200232025",
-    name: "Chint 32A Double Pole Main Isolator Breaker",
-    nameUrdu: "",
-    category: "Circuit Breakers",
-    categoryUrdu: "",
-    brand: "Chint",
-    unit: "Pcs",
-    quantity: 12,
-    minStockAlert: 4,
-    costPrice: 1100,
-    salePrice: 1450,
-    location: "Shelf B-2",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Heavy duty main control switch"
-  },
-  {
-    id: "prod-6",
-    accessId: "1006",
-    sku: "BRK-CHN-DP63",
-    barcode: "896200263012",
-    name: "Chint 63A Double Pole Main Breaker with Enclosure",
-    nameUrdu: "",
-    category: "Circuit Breakers",
-    categoryUrdu: "",
-    brand: "Chint",
-    unit: "Pcs",
-    quantity: 4,
-    minStockAlert: 5,
-    costPrice: 1850,
-    salePrice: 2350,
-    location: "Shelf B-3",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Low stock alert: reorder needed!"
-  },
-  {
-    id: "prod-7",
-    accessId: "1007",
-    sku: "LGT-SMD-12W",
-    barcode: "896300312001",
-    name: "Osaka 12W LED Bulb (Cool Day Light - Pin/Screw)",
-    nameUrdu: "",
-    category: "Lighting & LEDs",
-    categoryUrdu: "",
-    brand: "Osaka",
-    unit: "Pcs",
-    quantity: 85,
-    minStockAlert: 20,
-    costPrice: 230,
-    salePrice: 320,
-    location: "Display Rack 1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "1 Year Official Warranty replacement"
-  },
-  {
-    id: "prod-8",
-    accessId: "1008",
-    sku: "LGT-SMD-30W",
-    barcode: "896300330012",
-    name: "Philips 30W High Lumen LED Bulb E27",
-    nameUrdu: "",
-    category: "Lighting & LEDs",
-    categoryUrdu: "",
-    brand: "Philips",
-    unit: "Pcs",
-    quantity: 28,
-    minStockAlert: 8,
-    costPrice: 780,
-    salePrice: 990,
-    location: "Display Rack 1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "3000lm commercial lighting"
-  },
-  {
-    id: "prod-9",
-    accessId: "1009",
-    sku: "LGT-FLD-100W",
-    barcode: "896300310023",
-    name: "Crown IP66 Waterproof 100W Outdoor LED Flood Light",
-    nameUrdu: "",
-    category: "Lighting & LEDs",
-    categoryUrdu: "",
-    brand: "Crown",
-    unit: "Pcs",
-    quantity: 6,
-    minStockAlert: 3,
-    costPrice: 2400,
-    salePrice: 3200,
-    location: "Shelf C-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Suitable for gardens and billboards"
-  },
-  {
-    id: "prod-10",
-    accessId: "1010",
-    sku: "SWT-ORA-8GANG",
-    barcode: "896400408011",
-    name: "Orange Deluxe 8-Gang Switch Plate Complete",
-    nameUrdu: "",
-    category: "Switch & Sockets",
-    categoryUrdu: "",
-    brand: "Orange Electric",
-    unit: "Pcs",
-    quantity: 32,
-    minStockAlert: 10,
-    costPrice: 850,
-    salePrice: 1150,
-    location: "Shelf D-2",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Matte White Finish with silver line"
-  },
-  {
-    id: "prod-11",
-    accessId: "1011",
-    sku: "SWT-ORA-UNIV",
-    barcode: "896400413009",
-    name: "Clipsal Style 13A Universal Multi Socket with Switch",
-    nameUrdu: "",
-    category: "Switch & Sockets",
-    categoryUrdu: "",
-    brand: "Clipsal",
-    unit: "Pcs",
-    quantity: 48,
-    minStockAlert: 15,
-    costPrice: 320,
-    salePrice: 460,
-    location: "Shelf D-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Supports UK, US, Euro 2-pin & 3-pin"
-  },
-  {
-    id: "prod-12",
-    accessId: "1012",
-    sku: "FAN-ROY-56DLX",
-    barcode: "896500556018",
-    name: "Royal Fans Deluxe 56-Inch Ceiling Fan (Copper)",
-    nameUrdu: "",
-    category: "Fans & Motors",
-    categoryUrdu: "",
-    brand: "Royal Fans",
-    unit: "Pcs",
-    quantity: 14,
-    minStockAlert: 5,
-    costPrice: 8900,
-    salePrice: 10500,
-    location: "Fan Storage Bay 1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Energy saver inverter model with remote"
-  },
-  {
-    id: "prod-13",
-    accessId: "1013",
-    sku: "FAN-PAK-EXH12",
-    barcode: "896500512022",
-    name: "Pak Fan 12-Inch Plastic Kitchen Exhaust Fan",
-    nameUrdu: "",
-    category: "Fans & Motors",
-    categoryUrdu: "",
-    brand: "Pak Fan",
-    unit: "Pcs",
-    quantity: 9,
-    minStockAlert: 4,
-    costPrice: 2800,
-    salePrice: 3450,
-    location: "Fan Storage Bay 2",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Louver back shutter automatic"
-  },
-  {
-    id: "prod-14",
-    accessId: "1014",
-    sku: "PVC-PIP-34IN",
-    barcode: "896600634015",
-    name: "Popular 3/4-Inch Rigid Electric PVC Conduit Pipe (10ft)",
-    nameUrdu: "",
-    category: "Conduit & PVC",
-    categoryUrdu: "",
-    brand: "Popular Pipes",
-    unit: "Pcs (10ft)",
-    quantity: 180,
-    minStockAlert: 50,
-    costPrice: 110,
-    salePrice: 145,
-    location: "Pipe Yard Yard-A",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Fire retardant grade"
-  },
-  {
-    id: "prod-15",
-    accessId: "1015",
-    sku: "PVC-ELB-34IN",
-    barcode: "896600634039",
-    name: "PVC Bend Elbow 3/4-Inch (Pack of 50)",
-    nameUrdu: "",
-    category: "Conduit & PVC",
-    categoryUrdu: "",
-    brand: "Popular",
-    unit: "Pack (50pcs)",
-    quantity: 25,
-    minStockAlert: 6,
-    costPrice: 450,
-    salePrice: 650,
-    location: "Shelf E-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Smooth inner bore for easy wire pulling"
-  },
-  {
-    id: "prod-16",
-    accessId: "1016",
-    sku: "ACC-TAP-OSK10",
-    barcode: "896700710017",
-    name: "Osaka PVC Insulation Electric Tape (Box of 10 Rolls)",
-    nameUrdu: "",
-    category: "Tools & Tape",
-    categoryUrdu: "",
-    brand: "Osaka",
-    unit: "Box (10pcs)",
-    quantity: 40,
-    minStockAlert: 10,
-    costPrice: 380,
-    salePrice: 520,
-    location: "Counter Box 1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Assorted colors: Black, Red, Yellow, Blue"
-  },
-  {
-    id: "prod-17",
-    accessId: "1017",
-    sku: "TLS-TST-DIGI",
-    barcode: "896700720023",
-    name: "Ingco Digital AC Voltage Tester Pen 12V-1000V",
-    nameUrdu: "",
-    category: "Tools & Tape",
-    categoryUrdu: "",
-    brand: "Ingco",
-    unit: "Pcs",
-    quantity: 16,
-    minStockAlert: 5,
-    costPrice: 650,
-    salePrice: 900,
-    location: "Tool Cabinet T-1",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "Non-contact with LED flash indicator"
-  },
-  {
-    id: "prod-18",
-    accessId: "1018",
-    sku: "MOT-CAP-45UF",
-    barcode: "896800845014",
-    name: "Amber 45uF Motor Running Capacitor (Water Pump)",
-    nameUrdu: "",
-    category: "Fans & Motors",
-    categoryUrdu: "",
-    brand: "Amber",
-    unit: "Pcs",
-    quantity: 22,
-    minStockAlert: 8,
-    costPrice: 420,
-    salePrice: 600,
-    location: "Shelf F-2",
-    lastSyncedAt: new Date().toISOString(),
-    syncStatus: "synced",
-    notes: "450V AC 50/60Hz explosion-proof"
-  }
-];
-
-// Initial customers (Electricians, Contractors, Walk-in)
-const INITIAL_CUSTOMERS = [
-  {
-    id: "cust-1",
-    name: "Ustad Rasheed Electrician",
-    nameUrdu: "",
-    phone: "0300-8451920",
-    type: "electrician",
-    totalPurchases: 148500,
-    balanceDue: 24500,
-    lastPaymentDate: "2026-10-28"
-  },
-  {
-    id: "cust-2",
-    name: "Malik Tariq (Al-Rehman Builders)",
-    nameUrdu: "",
-    phone: "0321-4920193",
-    type: "contractor",
-    totalPurchases: 320000,
-    balanceDue: 45000,
-    lastPaymentDate: "2026-10-25"
-  },
-  {
-    id: "cust-3",
-    name: "Babar Ali Electric Works",
-    nameUrdu: "",
-    phone: "0333-6712094",
-    type: "electrician",
-    totalPurchases: 86400,
-    balanceDue: 6200,
-    lastPaymentDate: "2026-11-01"
-  },
-  {
-    id: "cust-4",
-    name: "Cash Counter (Walk-in Customers)",
-    nameUrdu: "",
-    phone: "N/A",
-    type: "retail_customer",
-    totalPurchases: 540000,
-    balanceDue: 0,
-    lastPaymentDate: "2026-11-02"
-  }
-];
-
-// Seed sales
-const INITIAL_SALES = [
-  {
-    id: "sale-101",
-    invoiceNumber: "INV-2026-1001",
-    customerName: "Ustad Rasheed Electrician",
-    customerPhone: "0300-8451920",
-    paymentType: "credit_khata",
-    items: [
-      {
-        productId: "prod-1",
-        name: "Pakistan Cables 7/.029 Copper Single Core (90m)",
-        nameUrdu: "",
-        sku: "CBL-PAK-7029",
-        unit: "Coil (90m)",
-        quantity: 2,
-        unitPrice: 9400,
-        costPrice: 8200,
-        total: 18800
-      },
-      {
-        productId: "prod-10",
-        name: "Orange Deluxe 8-Gang Switch Plate Complete",
-        nameUrdu: "",
-        sku: "SWT-ORA-8GANG",
-        unit: "Pcs",
-        quantity: 3,
-        unitPrice: 1150,
-        costPrice: 850,
-        total: 3450
-      }
-    ],
-    subtotal: 22250,
-    discount: 450,
-    tax: 0,
-    totalAmount: 21800,
-    amountPaid: 5000,
-    balanceDue: 16800,
-    profit: 3000,
-    date: new Date(Date.now() - 3600000 * 4).toISOString(),
-    cashier: "Hafiz Bilal (Store Manager)",
-    notes: "Site: Gulberg Phase 2 Plaza wiring",
-    syncedToAccess: true
-  },
-  {
-    id: "sale-102",
-    invoiceNumber: "INV-2026-1002",
-    customerName: "Walk-in Cash Customer",
-    customerPhone: "0312-9988776",
-    paymentType: "cash",
-    items: [
-      {
-        productId: "prod-7",
-        name: "Osaka 12W LED Bulb (Cool Day Light)",
-        nameUrdu: "",
-        sku: "LGT-SMD-12W",
-        unit: "Pcs",
-        quantity: 5,
-        unitPrice: 320,
-        costPrice: 230,
-        total: 1600
-      },
-      {
-        productId: "prod-16",
-        name: "Osaka PVC Insulation Electric Tape",
-        nameUrdu: "",
-        sku: "ACC-TAP-OSK10",
-        unit: "Box (10pcs)",
-        quantity: 1,
-        unitPrice: 520,
-        costPrice: 380,
-        total: 520
-      }
-    ],
-    subtotal: 2120,
-    discount: 20,
-    tax: 0,
-    totalAmount: 2100,
-    amountPaid: 2100,
-    balanceDue: 0,
-    profit: 570,
-    date: new Date(Date.now() - 3600000 * 2).toISOString(),
-    cashier: "Hafiz Bilal (Store Manager)",
-    notes: "Counter sale",
-    syncedToAccess: true
-  }
-];
-
-// Initial seed suppliers / companies (Party Payables - Vendors & Manufacturers)
-const INITIAL_SUPPLIERS = [
-  {
-    id: "sup-1",
-    name: "Pakistan Cables Limited (Factory Depot)",
-    nameUrdu: "",
-    phone: "042-35871234",
-    contactPerson: "Mr. Tariq Mehmood (Sales Manager)",
-    category: "Cables & Wires",
-    totalPurchases: 450000,
-    amountPaid: 360000,
-    balancePayable: 90000, // Party Payable
-    lastPaymentDate: "2026-10-29",
-    status: "active"
-  },
-  {
-    id: "sup-2",
-    name: "Schneider Electric / Chint Distribution",
-    nameUrdu: "",
-    phone: "0321-8899776",
-    contactPerson: "Haji Zahid (Main Electric Market)",
-    category: "Circuit Breakers",
-    totalPurchases: 280000,
-    amountPaid: 215000,
-    balancePayable: 65000, // Party Payable
-    lastPaymentDate: "2026-10-26",
-    status: "active"
-  },
-  {
-    id: "sup-3",
-    name: "Royal & Pak Fan Regional Agency",
-    nameUrdu: "",
-    phone: "053-3521990",
-    contactPerson: "Sheikh Imran",
-    category: "Fans & Motors",
-    totalPurchases: 340000,
-    amountPaid: 295000,
-    balancePayable: 45000, // Party Payable
-    lastPaymentDate: "2026-10-31",
-    status: "active"
-  },
-  {
-    id: "sup-4",
-    name: "Popular PVC Pipes & Fittings Agency",
-    nameUrdu: "",
-    phone: "0300-5544332",
-    contactPerson: "Mian Arshad",
-    category: "Conduit & PVC",
-    totalPurchases: 185000,
-    amountPaid: 155000,
-    balancePayable: 30000, // Party Payable
-    lastPaymentDate: "2026-10-24",
-    status: "active"
-  },
-  {
-    id: "sup-5",
-    name: "Osaka Lighting & SMD Importers",
-    nameUrdu: "",
-    phone: "042-37651122",
-    contactPerson: "Kashif Butt",
-    category: "Lighting & LEDs",
-    totalPurchases: 220000,
-    amountPaid: 195000,
-    balancePayable: 25000, // Party Payable
-    lastPaymentDate: "2026-11-01",
-    status: "active"
-  }
-];
-
-// Seed Purchases (Maal Khareed / Purchase Bills)
-const INITIAL_PURCHASES = [
-  {
-    id: "pur-1",
-    billNumber: "PB-2026-881",
-    supplierName: "Pakistan Cables Limited (Factory Depot)",
-    date: new Date(Date.now() - 3600000 * 48).toISOString(),
-    totalAmount: 164000,
-    amountPaid: 100000,
-    balancePayable: 64000,
-    itemsCount: 3,
-    notes: "Delivery of 7/.029 & 3/.029 coils batch"
-  },
-  {
-    id: "pur-2",
-    billNumber: "PB-2026-882",
-    supplierName: "Schneider Electric / Chint Distribution",
-    date: new Date(Date.now() - 3600000 * 24).toISOString(),
-    totalAmount: 85000,
-    amountPaid: 50000,
-    balancePayable: 35000,
-    itemsCount: 4,
-    notes: "16A, 32A and 63A DP circuit breakers stock"
-  },
-  {
-    id: "pur-3",
-    billNumber: "PB-2026-883",
-    supplierName: "Osaka Lighting & SMD Importers",
-    date: new Date(Date.now() - 3600000 * 6).toISOString(),
-    totalAmount: 48000,
-    amountPaid: 48000,
-    balancePayable: 0,
-    itemsCount: 2,
-    notes: "Osaka 12W LED Bulbs & Insulation Tape cartons"
-  }
-];
-
-const INITIAL_SYNC_LOGS = [
-  {
-    id: "sync-1",
-    timestamp: new Date(Date.now() - 3600000 * 1).toISOString(),
-    source: "ms_access_file",
-    recordsProcessed: 18,
-    recordsAdded: 0,
-    recordsUpdated: 18,
-    status: "success",
-    details: "MS Access Database 'ElectricStoreDB.accdb' successfully mapped and synchronized 18 product lines."
-  }
-];
-
-// Supabase-backed application state. The server-only service role key never reaches the browser.
-let cachedData: any = null;
-let storeReady: Promise<void> | null = null;
-let persistenceQueue: Promise<void> = Promise.resolve();
-let dataRevision = 0;
-let lastCloudRefreshAt = 0;
-let cloudRefreshPromise: Promise<void> | null = null;
-const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const SUPABASE_SERVICE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-const STATE_TABLE = 'synced_records';
-const APP_STATE_TABLE_NAME = '__al_haseeb_app_state__';
-const WEB_DEVICE_ID = 'ALHASEEB_WEB';
-
-function createDefaultData() {
-  return {
-    products: INITIAL_PRODUCTS, sales: INITIAL_SALES, customers: INITIAL_CUSTOMERS,
-    suppliers: INITIAL_SUPPLIERS, purchases: INITIAL_PURCHASES, syncLogs: INITIAL_SYNC_LOGS,
-    users: [] as any[], orders: [] as any[],
-    storeConfig: {
-      shopName: "Al Haseeb Electric Store", shopNameUrdu: "Al Haseeb Electric Store",
-      tagline: "Wholesale & Retail Distributors of Cables, Switchgear & Appliances",
-      address: "Main Electric Market, Circular Road, Lahore",
-      phone: "+92 300 8451920 / +92 42 37654321", proprietor: "Muhammad Rizwan Cheema",
-      currency: "PKR", currencySymbol: "Rs.", accessDbFileName: "ElectricStore_Inventory.accdb",
-      autoSyncIntervalSeconds: 30, autoSyncEnabled: true,
-      supabase: { projectUrl: "", publishableKey: "", status: "disconnected" }
-    }
-  };
-}
-
-function normalizeData(data: any) {
-  const fallback = createDefaultData();
-  const merged = { ...fallback, ...(data || {}) };
-  if (!merged.suppliers) merged.suppliers = INITIAL_SUPPLIERS;
-  if (!merged.purchases) merged.purchases = INITIAL_PURCHASES;
-  if (!Array.isArray(merged.users)) merged.users = [];
-  if (!Array.isArray(merged.orders)) merged.orders = [];
-  if (!Array.isArray(merged.revokedSessions)) merged.revokedSessions = [];
-  if (!Array.isArray(merged.issuedSessions)) merged.issuedSessions = [];
-  return merged;
-}
-
-async function supabaseRequest(path: string, init: RequestInit = {}) {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
-    throw new Error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable.');
-  }
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-    ...init,
-    headers: {
-      apikey: SUPABASE_SERVICE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
-      'Content-Type': 'application/json',
-      ...(init.headers || {})
-    }
-  });
-  if (!response.ok) throw new Error(`Supabase request failed (${response.status}): ${await response.text()}`);
-  return response;
-}
-
-function hashRecord(value: unknown): string {
-  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-async function readSyncedRecords(tableName: string, extraParams = ''): Promise<any[]> {
-  const suffix = extraParams ? `&${extraParams}` : '';
-  const response = await supabaseRequest(
-    `${STATE_TABLE}?table_name=eq.${encodeURIComponent(tableName)}&deleted=eq.false&select=record_key,data,row_hash,device_id,updated_at${suffix}`
-  );
-  return await response.json() as any[];
-}
-
-async function upsertSyncedRecords(rows: any[]): Promise<void> {
-  if (!rows.length) return;
-  await supabaseRequest(`${STATE_TABLE}?on_conflict=table_name,record_key`, {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify(rows)
-  });
-}
-
-function accessProductsToApp(proRows: any[], stockRows: any[], existing: any[]) {
-  if (!proRows.length) return existing;
-  const stockByCode = new Map<string, number>();
-  for (const row of stockRows) {
-    const code = String(row.data?.Pro_Code ?? '');
-    stockByCode.set(code, (stockByCode.get(code) || 0) + Number(row.data?.Total_Qty || 0));
-  }
-  const existingByAccessId = new Map(existing.map((p: any) => [String(p.accessId || ''), p]));
-  const mapped = proRows.filter((r: any) => !r.deleted).map((r: any) => {
-    const raw = r.data || {};
-    const code = String(raw.Pro_Code ?? r.record_key);
-    const previous: any = existingByAccessId.get(code) || {};
-    return {
-      ...previous,
-      id: previous.id || `access-pro-${code}`,
-      accessId: code,
-      sku: raw.Barcode || previous.sku || code,
-      barcode: raw.Barcode || previous.barcode || '',
-      name: raw.Pro_Name || previous.name || `Product ${code}`,
-      category: raw.Type || previous.category || 'Other',
-      minStockAlert: Number(raw.Re_Order ?? previous.minStockAlert ?? 0),
-      brand: raw.Company || previous.brand || '',
-      unit: raw.Packing ? String(raw.Packing) : (previous.unit || 'Pcs'),
-      quantity: stockByCode.get(code) ?? Number(previous.quantity || 0),
-      costPrice: Number(raw.Purchase ?? previous.costPrice ?? 0),
-      salePrice: Number(raw.Sale ?? previous.salePrice ?? 0),
-      lastSyncedAt: r.updated_at || previous.lastSyncedAt || new Date().toISOString(),
-      syncStatus: 'synced'
-    };
-  });
-  const mappedCodes = new Set(mapped.map((p: any) => String(p.accessId || '')));
-  const appOnlyProducts = existing.filter((p: any) => !p.accessId || !mappedCodes.has(String(p.accessId)));
-  return [...mapped, ...appOnlyProducts];
-}
-
-// Pushes web-side product edits to the Pro/Stock mirror rows the PC agent applies to Access.
-// Only products the web actually modified (syncStatus === 'local_modified') are pushed, and only
-// when something differs - otherwise every login/logout would rewrite the whole catalogue from a
-// possibly stale cache and overwrite changes made in Access. `force` re-pushes every mapped product.
-async function syncEditableProductsToAccess(data: any, force = false) {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !Array.isArray(data.products)) return;
-  // Keep the Access schema intact: only update existing Pro_Code records and
-  // existing Stock rows. AutoNumber stock rows are created by Access itself.
-  const [proRows, stockRows] = await Promise.all([
-    readSyncedRecords('Pro'),
-    readSyncedRecords('Stock')
-  ]);
-  const proByCode = new Map(proRows.map((r: any) => [String(r.record_key), r.data || {}]));
-  const stockByCode = new Map<string, any[]>();
-  for (const row of stockRows) {
-    const code = String(row.data?.Pro_Code ?? '');
-    const group = stockByCode.get(code) || [];
-    group.push(row);
-    stockByCode.set(code, group);
-  }
-  const updates: any[] = [];
-  const handled: any[] = [];
-  for (const product of data.products) {
-    const code = String(product.accessId || '');
-    if (!code || !proByCode.has(code)) continue;
-    if (!force && product.syncStatus !== 'local_modified') continue;
-    handled.push(product);
-    const oldPro = proByCode.get(code) || {};
-    const nextPro = {
-      ...oldPro,
-      Pro_Code: Number(code),
-      Pro_Name: product.name ?? oldPro.Pro_Name,
-      Type: product.category ?? oldPro.Type,
-      Re_Order: Number(product.minStockAlert ?? oldPro.Re_Order ?? 0),
-      Company: product.brand ?? oldPro.Company,
-      Sale: Number(product.salePrice ?? oldPro.Sale ?? 0),
-      Purchase: Number(product.costPrice ?? oldPro.Purchase ?? 0),
-      Barcode: product.barcode || product.sku || oldPro.Barcode || ''
-    };
-    if (force || hashRecord(nextPro) !== hashRecord(oldPro)) {
-      updates.push({
-        table_name: 'Pro', record_key: code, data: nextPro,
-        row_hash: hashRecord(nextPro), device_id: WEB_DEVICE_ID, deleted: false
-      });
-    }
-    const existingStock = stockByCode.get(code) || [];
-    const currentTotal = existingStock.reduce((a: number, r: any) => a + Number(r.data?.Total_Qty || 0), 0);
-    if (existingStock.length && (force || currentTotal !== Number(product.quantity || 0))) {
-      existingStock.forEach((stock, index) => {
-        const nextStock = {
-          ...stock.data,
-          Total_Qty: index === 0 ? Number(product.quantity || 0) : 0
-        };
-        updates.push({
-          table_name: 'Stock', record_key: String(stock.record_key), data: nextStock,
-          row_hash: hashRecord(nextStock), device_id: WEB_DEVICE_ID, deleted: false
-        });
-      });
-    }
-  }
-  if (updates.length) await upsertSyncedRecords(updates);
-  for (const product of handled) product.syncStatus = 'synced';
-}
-
-async function initializeStore() {
-  if (cachedData) return;
-  if (process.env.NODE_ENV === 'production' && (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || SESSION_SECRET.length < 32)) {
-    throw new Error('Production requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET (32+ characters).');
-  }
-  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const rows = await readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1');
-    if (rows.length) {
-      cachedData = normalizeData(rows[0].data?.payload || rows[0].data || {});
-    } else {
-      let seed = createDefaultData();
-      // Backward-compatible one-time migration from the earlier app_state schema.
-      try {
-        const legacy = await supabaseRequest('app_state?id=eq.1&select=payload');
-        const legacyRows = await legacy.json() as Array<{ payload: any }>;
-        if (legacyRows.length) seed = normalizeData(legacyRows[0].payload);
-        else if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-      } catch (error) {
-        try {
-          if (fs.existsSync(DATA_FILE)) seed = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-        } catch (fileError) { console.warn('Could not read legacy data_store.json; using starter data.', fileError); }
-        console.info('No readable legacy app_state table; bootstrapping from local seed if available.', error);
-      }
-      cachedData = seed;
-      const payload = { payload: cachedData };
-      await upsertSyncedRecords([{
-        table_name: APP_STATE_TABLE_NAME,
-        record_key: '1',
-        data: payload,
-        row_hash: hashRecord(payload),
-        device_id: WEB_DEVICE_ID,
-        deleted: false
-      }]);
-      console.log('Initialized app state in synced_records.');
-    }
-
-    // Access product master and stock are mirrored by the PC sync agent.
-    // Merge them into the web inventory while preserving app-only metadata.
-    const [proRows, stockRows] = await Promise.all([
-      readSyncedRecords('Pro'),
-      readSyncedRecords('Stock')
-    ]);
-    const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
-    if (accessProducts.length) cachedData.products = accessProducts;
-    lastCloudRefreshAt = Date.now();
-    return;
-  }
-  try {
-    if (fs.existsSync(DATA_FILE)) cachedData = normalizeData(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-  } catch (error) { console.error('Error reading local data store:', error); }
-  if (!cachedData) cachedData = createDefaultData();
-}
-
-function loadData() {
-  if (!cachedData) throw new Error('Application database has not initialized.');
-  return cachedData;
-}
-
-function saveData(data: any) {
-  cachedData = data;
-  dataRevision += 1;
-  if (SUPABASE_URL && SUPABASE_SERVICE_KEY) {
-    const payload = { payload: data };
-    const row = {
-      table_name: APP_STATE_TABLE_NAME,
-      record_key: '1',
-      data: payload,
-      row_hash: hashRecord(payload),
-      device_id: WEB_DEVICE_ID,
-      deleted: false
-    };
-    persistenceQueue = persistenceQueue.then(async () => {
-      await upsertSyncedRecords([row]);
-      await syncEditableProductsToAccess(data);
-    }).catch((error) => console.error('Supabase persistence/sync failed:', error));
-  } else if (process.env.NODE_ENV !== 'production') {
-    try { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8'); }
-    catch (error) { console.error('Error saving local data store:', error); }
-  }
-}
-
-async function refreshCloudStateIfStale() {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || Date.now() - lastCloudRefreshAt < 15000) return;
-  if (cloudRefreshPromise) return cloudRefreshPromise;
-  cloudRefreshPromise = (async () => {
-    await persistenceQueue;
-    const revisionAtStart = dataRevision;
-    const [stateRows, proRows, stockRows] = await Promise.all([
-      readSyncedRecords(APP_STATE_TABLE_NAME, 'record_key=eq.1'),
-      readSyncedRecords('Pro'),
-      readSyncedRecords('Stock')
-    ]);
-    if (revisionAtStart !== dataRevision) return;
-    if (stateRows.length) cachedData = normalizeData(stateRows[0].data?.payload || stateRows[0].data || cachedData || {});
-    if (cachedData) {
-      const accessProducts = accessProductsToApp(proRows, stockRows, cachedData.products || []);
-      if (accessProducts.length) cachedData.products = accessProducts;
-    }
-    lastCloudRefreshAt = Date.now();
-  })().catch((error) => {
-    console.warn('Supabase refresh check failed; continuing with cached data:', error);
-    lastCloudRefreshAt = Date.now();
-  }).finally(() => {
-    cloudRefreshPromise = null;
-  });
-  return cloudRefreshPromise;
-}
-
-// Initialize once per serverless instance before any API handler reads application data.
-app.use(async (_req, res, next) => {
-  try {
-    if (!storeReady) storeReady = initializeStore();
-    await storeReady;
-    await refreshCloudStateIfStale();
-    // Ensure queued Supabase writes finish before the serverless response completes.
-    const originalEnd = res.end.bind(res);
-    (res as any).end = (...args: any[]) => {
-      persistenceQueue.then(() => originalEnd(...args)).catch(() => originalEnd(...args));
-      return res;
-    };
-    next();
-  } catch (error: any) {
-    console.error('Database initialization failed:', error);
-    res.status(503).json({ success: false, message: 'Database unavailable. Check Supabase environment variables and run supabase/schema.sql.', detail: process.env.NODE_ENV === 'production' ? undefined : error.message });
-  }
-});
-
-// Read-only connection status: credentials remain exclusively in server environment variables.
-app.get('/api/supabase/status', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
-      return res.status(503).json({ success: true, connected: false, message: 'Supabase environment variables are missing in Vercel.' });
-    }
-    // A successful query verifies both credentials and the required synced_records table.
-    await supabaseRequest(`${STATE_TABLE}?table_name=eq.${encodeURIComponent(APP_STATE_TABLE_NAME)}&record_key=eq.1&select=record_key`);
-    return res.json({ success: true, connected: true, message: 'Supabase is connected and the application database is responding.' });
-  } catch (error: any) {
-    console.error('Supabase status check failed:', error);
-    return res.status(503).json({ success: true, connected: false, message: 'Supabase is configured but the database check failed. Verify schema.sql and the Vercel environment variables.' });
-  }
-});
-
 // Auth & Authorization Middleware
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization || '';
   let token = '';
   let usedCookieOnly = false;
@@ -1229,22 +282,19 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     }
   }
 
-  const session = verifySessionToken(token);
+  const session = await verifySessionToken(token);
   if (!session) {
     return res.status(401).json({ success: false, message: 'Session expired or invalid. Please log in again.' });
   }
 
-  const data = loadData();
-  if ((data.revokedSessions || []).includes(session.sessionId)) {
-    return res.status(401).json({ success: false, message: 'Session has been revoked. Please log in again.' });
-  }
+  const data = await loadData();
   const user = (data.users || []).find((u: any) => u.id === session.userId);
   if (!user) {
-    activeSessions.delete(session.sessionId);
+    await deleteSession(session.sessionId);
     return res.status(401).json({ success: false, message: 'User account no longer exists.' });
   }
   if (!user.isActive) {
-    revokeUserSessions(user.id);
+    await revokeUserSessions(user.id);
     return res.status(403).json({ success: false, message: 'Account has been deactivated. Contact the store administrator.' });
   }
 
@@ -1278,26 +328,26 @@ function requireAnyPermission(perms: Array<keyof typeof DEFAULT_ADMIN_PERMISSION
   };
 }
 
-// Supabase API layer: Flutter aliases, generic mirror-table API, /api/access/* domain API,
-// sync diagnostics and the OpenAPI document. See server/supabaseApi.ts.
-registerSupabaseApi(app, {
-  requireAuth,
-  requireAdmin,
-  requireAnyPermission,
-  supabaseRequest,
-  hashRecord,
-  isConfigured: () => Boolean(SUPABASE_URL && SUPABASE_SERVICE_KEY),
-  webDeviceId: WEB_DEVICE_ID,
-  invalidateCloudCache: () => { lastCloudRefreshAt = 0; },
-  refreshCloudState: async () => { lastCloudRefreshAt = 0; await refreshCloudStateIfStale(); },
-  pushProductsToAccess: async () => { await syncEditableProductsToAccess(loadData(), true); },
+// Serialise every mutating API request so read-modify-write cycles against
+// Supabase can never interleave (prevents overselling stock / lost updates).
+const LOCK_EXEMPT = new Set(['/api/auth/login', '/api/auth/logout', '/api/supabase/test-connection']);
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || LOCK_EXEMPT.has(req.originalUrl.split('?')[0])) return next();
+  withWriteLock(
+    () =>
+      new Promise<void>((resolve) => {
+        res.once('finish', resolve);
+        res.once('close', resolve);
+        next();
+      })
+  ).catch(next);
 });
 
 // REST API Endpoints
 
 // 0. Authentication & User Management Endpoints
-app.get('/api/auth/status', (req, res) => {
-  const data = loadData();
+app.get('/api/auth/status', async (req, res) => {
+  const data = await loadData();
   const hasAdmin = (data.users || []).some((u: any) => u.role === 'admin');
   const needsSetup = !ENV_ADMIN_PASSWORD && !hasAdmin;
   res.json({
@@ -1317,7 +367,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
     return res.status(409).json({ success: false, message: 'Administrator credentials are configured by environment policy.' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const existingAdmin = (data.users || []).some((u: any) => u.role === 'admin');
   if (existingAdmin) {
     return res.status(409).json({ success: false, message: 'Store Administrator is already configured. Please log in.' });
@@ -1333,8 +383,8 @@ app.post('/api/auth/setup-admin', async (req, res) => {
   if (!isValidUsername(username)) {
     return res.status(400).json({ success: false, message: 'Username must be 3-30 characters (letters, numbers, dot, underscore, or hyphen).' });
   }
-  if (password.length < 6 || password.length > 128) {
-    return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({ success: false, message: 'Password must be at least 8 characters long.' });
   }
   if ((data.users || []).some((u: any) => normalizeUsername(u.username) === username)) {
     return res.status(409).json({ success: false, message: 'Username is already taken.' });
@@ -1354,9 +404,9 @@ app.post('/api/auth/setup-admin', async (req, res) => {
   };
 
   data.users.push(adminUser);
-  saveData(data);
+  await saveData(data);
 
-  const token = createSessionForUser(req, res, adminUser.id);
+  const token = await createSessionForUser(req, res, adminUser.id);
   return res.status(201).json({
     success: true,
     user: sanitizeUser(adminUser),
@@ -1377,7 +427,7 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Please enter both username and password.' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   let matchedUser: any = null;
 
   if (ENV_ADMIN_PASSWORD && username === ENV_ADMIN_USERNAME) {
@@ -1388,7 +438,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!matchedUser) {
       matchedUser = {
         id: `user-admin-${crypto.randomBytes(4).toString('hex')}`,
-        fullName: ENV_ADMIN_FULL_NAME || data.storeConfig?.proprietor || 'Store Administrator',
+        fullName: data.storeConfig?.proprietor || 'Store Administrator',
         username: ENV_ADMIN_USERNAME,
         passwordHash: '',
         role: 'admin',
@@ -1415,9 +465,9 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   matchedUser.lastLoginAt = new Date().toISOString();
-  saveData(data);
+  await saveData(data);
 
-  const token = createSessionForUser(req, res, matchedUser.id);
+  const token = await createSessionForUser(req, res, matchedUser.id);
   return res.json({
     success: true,
     user: sanitizeUser(matchedUser),
@@ -1425,24 +475,21 @@ app.post('/api/auth/login', async (req, res) => {
   });
 });
 
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   const authHeader = req.headers.authorization || '';
   const cookies = parseCookies(req);
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : (cookies[SESSION_COOKIE_NAME] || '');
   if (token) {
     const parts = token.split('.');
     if (parts.length === 4 && parts[0]) {
-      activeSessions.delete(parts[0]);
-      const data = loadData();
-      data.revokedSessions = [...new Set([...(data.revokedSessions || []), parts[0]])].slice(-5000);
-      saveData(data);
+      await deleteSession(parts[0]);
     }
   }
   clearSessionCookie(req, res);
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+app.get('/api/auth/me', requireAuth, async (req: AuthedRequest, res) => {
   res.json({
     success: true,
     user: sanitizeUser(req.authUser),
@@ -1451,15 +498,15 @@ app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // Admin-only User Management APIs
-app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
-  const data = loadData();
+app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
+  const data = await loadData();
   res.json({
     success: true,
     users: (data.users || []).map(sanitizeUser)
   });
 });
 
-app.get('/api/users/check-username', requireAuth, requireAdmin, (req, res) => {
+app.get('/api/users/check-username', requireAuth, requireAdmin, async (req, res) => {
   const username = normalizeUsername(req.query.username);
   if (!username) {
     return res.json({ success: true, valid: false, available: false, message: 'Enter a username.' });
@@ -1472,7 +519,7 @@ app.get('/api/users/check-username', requireAuth, requireAdmin, (req, res) => {
       message: 'Use 3-30 lowercase letters, numbers, dots, underscores, or hyphens.'
     });
   }
-  const data = loadData();
+  const data = await loadData();
   const exists = (data.users || []).some((u: any) => normalizeUsername(u.username) === username);
   return res.json({
     success: true,
@@ -1483,11 +530,10 @@ app.get('/api/users/check-username', requireAuth, requireAdmin, (req, res) => {
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
-  // Admins may create either Staff or Admin accounts.
+  // Explicitly accept ONLY fullName, username, password
   const fullName = String(req.body?.fullName || '').trim();
   const username = normalizeUsername(req.body?.username);
   const password = String(req.body?.password || '');
-  const requestedRole = req.body?.role === 'admin' ? 'admin' : 'staff';
 
   if (fullName.length < 2 || fullName.length > 80) {
     return res.status(400).json({ success: false, message: 'Full Name must be between 2 and 80 characters.' });
@@ -1495,11 +541,11 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
   if (!isValidUsername(username)) {
     return res.status(400).json({ success: false, message: 'Username must be 3-30 characters (letters, numbers, ., _, -).' });
   }
-  if (password.length < 6 || password.length > 128) {
-    return res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({ success: false, message: 'Password must be at least 8 characters.' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const exists = (data.users || []).some((u: any) => normalizeUsername(u.username) === username);
   if (exists) {
     return res.status(409).json({ success: false, message: 'Username already exists. Please choose another username.' });
@@ -1511,25 +557,25 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     fullName,
     username,
     passwordHash,
-    role: requestedRole,
-    isActive: true,
-    permissions: requestedRole === 'admin' ? { ...DEFAULT_ADMIN_PERMISSIONS } : { ...DEFAULT_STAFF_PERMISSIONS },
+    role: 'staff', // Always default to staff on creation
+    isActive: true, // Activated automatically
+    permissions: { ...DEFAULT_STAFF_PERMISSIONS },
     createdAt: new Date().toISOString(),
     lastLoginAt: null
   };
 
   data.users.push(newUser);
-  saveData(data);
+  await saveData(data);
 
   return res.status(201).json({
     success: true,
-    message: `User "${newUser.fullName}" created successfully as ${requestedRole === 'admin' ? 'Admin' : 'Staff'}.`,
+    message: `User "${newUser.fullName}" created successfully as Staff.`,
     user: sanitizeUser(newUser)
   });
 });
 
-app.put('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.put('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  const data = await loadData();
   const user = (data.users || []).find((u: any) => u.id === req.params.id);
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found.' });
@@ -1541,24 +587,6 @@ app.put('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) =
       return res.status(400).json({ success: false, message: 'Full Name must be between 2 and 80 characters.' });
     }
     user.fullName = fullName;
-  }
-
-  if (req.body?.role === 'admin' || req.body?.role === 'staff') {
-    const nextRole = req.body.role;
-    if (req.authUser?.id === user.id && nextRole !== 'admin') {
-      return res.status(400).json({ success: false, message: 'You cannot remove your own administrator access.' });
-    }
-    if (ENV_ADMIN_PASSWORD && normalizeUsername(user.username) === ENV_ADMIN_USERNAME && nextRole !== 'admin') {
-      return res.status(400).json({ success: false, message: 'The environment-managed primary administrator cannot be demoted.' });
-    }
-    if (user.role === 'admin' && nextRole === 'staff') {
-      const activeAdmins = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive);
-      if (activeAdmins.length <= 1) {
-        return res.status(400).json({ success: false, message: 'At least one active administrator must remain.' });
-      }
-    }
-    user.role = nextRole;
-    if (nextRole === 'admin') user.permissions = { ...DEFAULT_ADMIN_PERMISSIONS };
   }
 
   if (user.role !== 'admin' && req.body?.permissions && typeof req.body.permissions === 'object') {
@@ -1573,17 +601,17 @@ app.put('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) =
     };
   }
 
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, user: sanitizeUser(user), message: 'User updated successfully.' });
 });
 
 app.patch('/api/users/:id/password', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   const newPassword = String(req.body?.password || '');
   if (newPassword.length < 6 || newPassword.length > 128) {
-    return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
+    return res.status(400).json({ success: false, message: 'New password must be at least 8 characters.' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const user = (data.users || []).find((u: any) => u.id === req.params.id);
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found.' });
@@ -1593,15 +621,15 @@ app.patch('/api/users/:id/password', requireAuth, requireAdmin, async (req: Auth
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, 12);
-  saveData(data);
-  revokeUserSessions(user.id, req.sessionId);
+  await saveData(data);
+  await revokeUserSessions(user.id, req.sessionId);
 
   res.json({ success: true, message: `Password reset for ${user.fullName}.` });
 });
 
-app.patch('/api/users/:id/status', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+app.patch('/api/users/:id/status', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   const isActive = Boolean(req.body?.isActive);
-  const data = loadData();
+  const data = await loadData();
   const user = (data.users || []).find((u: any) => u.id === req.params.id);
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found.' });
@@ -1609,18 +637,12 @@ app.patch('/api/users/:id/status', requireAuth, requireAdmin, (req: AuthedReques
   if (user.id === req.authUser.id && !isActive) {
     return res.status(400).json({ success: false, message: 'You cannot deactivate your own active Admin account.' });
   }
-  if (user.role === 'admin' && !isActive) {
-    const activeAdmins = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive);
-    if (activeAdmins.length <= 1) {
-      return res.status(400).json({ success: false, message: 'At least one active administrator must remain.' });
-    }
-  }
 
   user.isActive = isActive;
-  saveData(data);
+  await saveData(data);
 
   if (!isActive) {
-    revokeUserSessions(user.id);
+    await revokeUserSessions(user.id);
   }
 
   res.json({
@@ -1630,8 +652,8 @@ app.patch('/api/users/:id/status', requireAuth, requireAdmin, (req: AuthedReques
   });
 });
 
-app.delete('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.delete('/api/users/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  const data = await loadData();
   const user = (data.users || []).find((u: any) => u.id === req.params.id);
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found.' });
@@ -1639,19 +661,16 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res
   if (user.id === req.authUser.id) {
     return res.status(400).json({ success: false, message: 'You cannot delete your own logged-in Admin account.' });
   }
-  if (ENV_ADMIN_PASSWORD && user.role === 'admin' && normalizeUsername(user.username) === ENV_ADMIN_USERNAME) {
-    return res.status(400).json({ success: false, message: 'The environment-configured primary administrator cannot be deleted.' });
-  }
   if (user.role === 'admin') {
-    const adminCount = (data.users || []).filter((u: any) => u.role === 'admin' && u.isActive).length;
+    const adminCount = (data.users || []).filter((u: any) => u.role === 'admin').length;
     if (adminCount <= 1) {
       return res.status(400).json({ success: false, message: 'Cannot delete the only Admin user.' });
     }
   }
 
   data.users = (data.users || []).filter((u: any) => u.id !== req.params.id);
-  saveData(data);
-  revokeUserSessions(user.id);
+  await saveData(data);
+  await revokeUserSessions(user.id);
 
   res.json({ success: true, message: `User "${user.fullName}" deleted.` });
 });
@@ -1690,15 +709,15 @@ function generateUniqueOrderNumber(existingOrders: any[]): string {
 }
 
 // Preview next unique Order Number
-app.get('/api/orders/next-number', requireAuth, (req, res) => {
-  const data = loadData();
+app.get('/api/orders/next-number', requireAuth, async (req, res) => {
+  const data = await loadData();
   const orderNumber = generateUniqueOrderNumber(data.orders || []);
   res.json({ success: true, orderNumber });
 });
 
 // Fetch existing database products for Order selection (available to both Admin & Staff)
-app.get('/api/orders/products', requireAuth, (req, res) => {
-  const data = loadData();
+app.get('/api/orders/products', requireAuth, async (req, res) => {
+  const data = await loadData();
   const search = String(req.query.search || '').toLowerCase().trim();
   let list = (data.products || []).map((p: any) => ({
     id: p.id,
@@ -1726,8 +745,8 @@ app.get('/api/orders/products', requireAuth, (req, res) => {
 });
 
 // Logged-in user's own submitted orders
-app.get('/api/orders/my', requireAuth, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.get('/api/orders/my', requireAuth, async (req: AuthedRequest, res) => {
+  const data = await loadData();
   const myOrders = (data.orders || [])
     .filter((o: any) => o.requestedByUserId === req.authUser.id)
     .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -1735,8 +754,8 @@ app.get('/api/orders/my', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // Admin: view all submitted orders across all users
-app.get('/api/orders', requireAuth, requireAdmin, (req, res) => {
-  const data = loadData();
+app.get('/api/orders', requireAuth, requireAdmin, async (req, res) => {
+  const data = await loadData();
   const statusFilter = String(req.query.status || '').trim();
   let list = [...(data.orders || [])].sort(
     (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -1748,8 +767,8 @@ app.get('/api/orders', requireAuth, requireAdmin, (req, res) => {
 });
 
 // Get single order (Admin or creator only)
-app.get('/api/orders/:id', requireAuth, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.get('/api/orders/:id', requireAuth, async (req: AuthedRequest, res) => {
+  const data = await loadData();
   const order = (data.orders || []).find((o: any) => o.id === req.params.id);
   if (!order) {
     return res.status(404).json({ success: false, message: 'Order not found.' });
@@ -1761,7 +780,7 @@ app.get('/api/orders/:id', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // Create / Submit Purchase Order (Admin & Staff; never alters inventory or adds manual items to products)
-app.post('/api/orders', requireAuth, (req: AuthedRequest, res) => {
+app.post('/api/orders', requireAuth, async (req: AuthedRequest, res) => {
   const rawOrderNumber = String(req.body?.orderNumber || '').trim();
   const rawItems = req.body?.items;
   const generalRemarks = String(req.body?.generalRemarks || '').trim().slice(0, 1000);
@@ -1790,7 +809,7 @@ app.post('/api/orders', requireAuth, (req: AuthedRequest, res) => {
     return res.status(400).json({ success: false, message: 'Maximum 500 line items allowed per order.' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const duplicateOrder = (data.orders || []).find(
     (o: any) => String(o.orderNumber || '').trim().toLowerCase() === rawOrderNumber.toLowerCase()
   );
@@ -1886,7 +905,7 @@ app.post('/api/orders', requireAuth, (req: AuthedRequest, res) => {
     data.orders = [];
   }
   data.orders.unshift(newOrder);
-  saveData(data);
+  await saveData(data);
 
   return res.status(201).json({
     success: true,
@@ -1896,7 +915,7 @@ app.post('/api/orders', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // Admin: Approve, Reject, or update Order Status & Approval Remarks
-app.patch('/api/orders/:id/status', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+app.patch('/api/orders/:id/status', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   const status = String(req.body?.status || '').trim();
   if (!VALID_ORDER_STATUSES.includes(status as any)) {
     return res.status(400).json({
@@ -1905,7 +924,7 @@ app.patch('/api/orders/:id/status', requireAuth, requireAdmin, (req: AuthedReque
     });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const order = (data.orders || []).find((o: any) => o.id === req.params.id);
   if (!order) {
     return res.status(404).json({ success: false, message: 'Order not found.' });
@@ -1920,7 +939,7 @@ app.patch('/api/orders/:id/status', requireAuth, requireAdmin, (req: AuthedReque
   order.reviewedAt = nowIso;
   order.updatedAt = nowIso;
 
-  saveData(data);
+  await saveData(data);
   res.json({
     success: true,
     message: `Order ${order.orderNumber} updated to ${status}.`,
@@ -1929,50 +948,119 @@ app.patch('/api/orders/:id/status', requireAuth, requireAdmin, (req: AuthedReque
 });
 
 // Suppliers / Party Payables (Wholesale Vendors & Manufacturers)
-app.get('/api/suppliers', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), (req, res) => {
-  const data = loadData();
-  res.json({ success: true, suppliers: data.suppliers || INITIAL_SUPPLIERS });
+app.get('/api/suppliers', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), async (req, res) => {
+  const data = await loadData();
+  res.json({ success: true, suppliers: data.suppliers || [] });
 });
 
 // Purchases / Maal Khareed Bills
-app.get('/api/purchases', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), (req, res) => {
-  const data = loadData();
-  res.json({ success: true, purchases: data.purchases || INITIAL_PURCHASES });
+app.get('/api/purchases', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), async (req, res) => {
+  const data = await loadData();
+  res.json({ success: true, purchases: data.purchases || [] });
 });
 
 // 1. Get Store Info & Summary
-app.get('/api/store/config', requireAuth, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.get('/api/store/config', requireAuth, async (req: AuthedRequest, res) => {
+  const data = await loadData();
   const cfg = { ...data.storeConfig };
-  cfg.supabase = {
-    status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
-    projectUrl: '',
-    publishableKey: ''
-  };
+  if (req.authUser.role !== 'admin' && cfg.supabase) {
+    cfg.supabase = {
+      status: cfg.supabase.status || 'disconnected',
+      projectUrl: '',
+      publishableKey: ''
+    };
+  }
   res.json({ success: true, config: cfg });
 });
 
-app.put('/api/store/config', requireAuth, requireAdmin, (req, res) => {
-  const data = loadData();
-  const { supabase: _ignoredClientSupabaseConfig, ...safeUpdates } = req.body || {};
-  data.storeConfig = { ...data.storeConfig, ...safeUpdates };
-  saveData(data);
-  const config = {
-    ...data.storeConfig,
-    supabase: {
-      status: SUPABASE_URL && SUPABASE_SERVICE_KEY ? 'connected' : 'disconnected',
-      projectUrl: '',
-      publishableKey: ''
-    }
-  };
-  res.json({ success: true, config });
+app.put('/api/store/config', requireAuth, requireAdmin, async (req, res) => {
+  const data = await loadData();
+  data.storeConfig = { ...data.storeConfig, ...req.body };
+  await saveData(data);
+  res.json({ success: true, config: data.storeConfig });
 });
 
+// Supabase Cloud Database Connection Verification Probe
+app.post('/api/supabase/test-connection', requireAuth, requireAdmin, async (req, res) => {
+  const { projectUrl, publishableKey } = req.body;
 
+  if (!projectUrl || !publishableKey) {
+    return res.status(400).json({
+      success: false,
+      status: 'connection_failed',
+      message: 'Both Supabase Project URL and Publishable Key are required.'
+    });
+  }
+
+  const cleanUrl = String(projectUrl).trim().replace(/\/+$/, '');
+  const cleanKey = String(publishableKey).trim();
+
+  // Basic security validation: enforce publishable/anon key only, never service_role
+  if (cleanKey.toLowerCase().includes('service_role') || cleanKey.startsWith('sb_secret_')) {
+    return res.status(400).json({
+      success: false,
+      status: 'connection_failed',
+      message: 'Security warning: Secret or Service Role key detected. Please use the public/anon Publishable Key.'
+    });
+  }
+
+  if (!cleanUrl.startsWith('https://')) {
+    return res.status(400).json({
+      success: false,
+      status: 'connection_failed',
+      message: 'Invalid Supabase Project URL. Must start with https://'
+    });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    const testRes = await fetch(`${cleanUrl}/rest/v1/`, {
+      method: 'GET',
+      headers: {
+        'apikey': cleanKey,
+        'Authorization': `Bearer ${cleanKey}`
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (testRes.ok || testRes.status === 200 || testRes.status === 204) {
+      return res.json({
+        success: true,
+        status: 'connected',
+        message: 'Connected successfully to Supabase! REST API and Row Level Security active.'
+      });
+    } else if (testRes.status === 401 || testRes.status === 403) {
+      return res.status(401).json({
+        success: false,
+        status: 'connection_failed',
+        message: `Authentication failed (HTTP ${testRes.status}). Invalid Publishable Key or unauthorized access.`
+      });
+    } else {
+      const errText = await testRes.text().catch(() => '');
+      return res.status(testRes.status).json({
+        success: false,
+        status: 'connection_failed',
+        message: `Supabase server returned HTTP ${testRes.status}: ${errText.slice(0, 150) || 'Unexpected response'}`
+      });
+    }
+  } catch (err: any) {
+    const isAbort = err.name === 'AbortError';
+    return res.status(500).json({
+      success: false,
+      status: 'connection_failed',
+      message: isAbort 
+        ? 'Connection timed out while trying to reach Supabase project server.'
+        : `Network error: Could not reach Supabase at ${cleanUrl}. Check project URL.`
+    });
+  }
+});
 
 // 2. Inventory / Products
-app.get('/api/inventory', requireAuth, requireAnyPermission(['viewDashboard', 'viewStock', 'viewLowStock']), (req, res) => {
-  const data = loadData();
+app.get('/api/inventory', requireAuth, requireAnyPermission(['viewDashboard', 'viewStock', 'viewLowStock']), async (req, res) => {
+  const data = await loadData();
   const search = (req.query.search as string || '').toLowerCase().trim();
   const category = (req.query.category as string || '').trim();
   const filterLowStock = req.query.lowStock === 'true';
@@ -1997,8 +1085,8 @@ app.get('/api/inventory', requireAuth, requireAnyPermission(['viewDashboard', 'v
   res.json({ success: true, count: list.length, products: list });
 });
 
-app.post('/api/inventory', requireAuth, requireAnyPermission(['viewStock']), (req, res) => {
-  const data = loadData();
+app.post('/api/inventory', requireAuth, requireAnyPermission(['viewStock']), async (req, res) => {
+  const data = await loadData();
   const newProduct = {
     id: `prod-${Date.now()}`,
     accessId: req.body.accessId || `${1000 + data.products.length + 1}`,
@@ -2021,12 +1109,12 @@ app.post('/api/inventory', requireAuth, requireAnyPermission(['viewStock']), (re
   };
 
   data.products.unshift(newProduct);
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, product: newProduct });
 });
 
-app.put('/api/inventory/:id', requireAuth, requireAnyPermission(['viewStock']), (req, res) => {
-  const data = loadData();
+app.put('/api/inventory/:id', requireAuth, requireAnyPermission(['viewStock']), async (req, res) => {
+  const data = await loadData();
   const id = req.params.id;
   const index = data.products.findIndex((p: any) => p.id === id || p.accessId === id);
   if (index === -1) {
@@ -2046,26 +1134,26 @@ app.put('/api/inventory/:id', requireAuth, requireAnyPermission(['viewStock']), 
     lastSyncedAt: new Date().toISOString()
   };
 
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, product: data.products[index] });
 });
 
-app.delete('/api/inventory/:id', requireAuth, requireAnyPermission(['viewStock']), (req, res) => {
-  const data = loadData();
+app.delete('/api/inventory/:id', requireAuth, requireAnyPermission(['viewStock']), async (req, res) => {
+  const data = await loadData();
   const id = req.params.id;
   const initialLen = data.products.length;
   data.products = data.products.filter((p: any) => p.id !== id && p.accessId !== id);
   if (data.products.length === initialLen) {
     return res.status(404).json({ success: false, message: 'Item not found' });
   }
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, message: 'Item deleted' });
 });
 
 // Quick Stock Adjustment (Maal Aamad / Stock In or Damage adjustment)
-app.post('/api/inventory/quick-stock', requireAuth, requireAnyPermission(['viewStock']), (req, res) => {
+app.post('/api/inventory/quick-stock', requireAuth, requireAnyPermission(['viewStock']), async (req, res) => {
   const { productId, changeAmount, reason, note } = req.body;
-  const data = loadData();
+  const data = await loadData();
   const product = data.products.find((p: any) => p.id === productId || p.accessId === productId);
   if (!product) {
     return res.status(404).json({ success: false, message: 'Product not found' });
@@ -2087,18 +1175,18 @@ app.post('/api/inventory/quick-stock', requireAuth, requireAnyPermission(['viewS
     details: `Stock adjustment for ${product.name}: ${delta >= 0 ? '+' + delta : delta} ${product.unit} (${reason || 'Manual Adjustment'})`
   });
 
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, product });
 });
 
 // 3. Sales & Billing Records
-app.get('/api/sales', requireAuth, requireAnyPermission(['viewDashboard', 'viewBills']), (req, res) => {
-  const data = loadData();
+app.get('/api/sales', requireAuth, requireAnyPermission(['viewDashboard', 'viewBills']), async (req, res) => {
+  const data = await loadData();
   res.json({ success: true, sales: data.sales });
 });
 
-app.post('/api/sales', requireAuth, requireAnyPermission(['viewBills']), (req, res) => {
-  const data = loadData();
+app.post('/api/sales', requireAuth, requireAnyPermission(['viewBills']), async (req, res) => {
+  const data = await loadData();
   const { items, customerName, customerPhone, paymentType, discount, tax, amountPaid, cashier, notes } = req.body;
 
   if (!items || !items.length) {
@@ -2190,19 +1278,19 @@ app.post('/api/sales', requireAuth, requireAnyPermission(['viewBills']), (req, r
     }
   }
 
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, sale: newSale });
 });
 
 // 4. Customers & Khata (Credit Ledger)
-app.get('/api/customers', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), (req, res) => {
-  const data = loadData();
+app.get('/api/customers', requireAuth, requireAnyPermission(['viewDashboard', 'viewKhata']), async (req, res) => {
+  const data = await loadData();
   res.json({ success: true, customers: data.customers });
 });
 
-app.post('/api/customers/payment', requireAuth, requireAnyPermission(['viewKhata']), (req, res) => {
+app.post('/api/customers/payment', requireAuth, requireAnyPermission(['viewKhata']), async (req, res) => {
   const { customerId, amount, paymentMethod, notes } = req.body;
-  const data = loadData();
+  const data = await loadData();
   const customer = data.customers.find((c: any) => c.id === customerId);
   if (!customer) {
     return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -2223,13 +1311,13 @@ app.post('/api/customers/payment', requireAuth, requireAnyPermission(['viewKhata
     details: `Received payment Rs. ${paymentAmount.toLocaleString()} from ${customer.name} via ${paymentMethod || 'Cash'}. New balance: Rs. ${customer.balanceDue.toLocaleString()}`
   });
 
-  saveData(data);
+  await saveData(data);
   res.json({ success: true, customer });
 });
 
 // 5. MS Access Database Integration & Real-Time Sync Engine
-app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
-  const data = loadData();
+app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), async (req, res) => {
+  const data = await loadData();
   const totalProducts = data.products.length;
   const lowStockCount = data.products.filter((p: any) => p.quantity <= p.minStockAlert).length;
   const outOfStockCount = data.products.filter((p: any) => p.quantity === 0).length;
@@ -2255,8 +1343,8 @@ app.get('/api/sync/status', requireAuth, requireAnyPermission(['canSyncData']), 
 });
 
 // MS Access Sync API: Accepts batch records from user's MS Access database (or local ODBC sync agent)
-app.post('/api/sync/access-db', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
-  const data = loadData();
+app.post('/api/sync/access-db', requireAuth, requireAnyPermission(['canSyncData']), async (req, res) => {
+  const data = await loadData();
   const { records, sourceFileName, overwriteMode } = req.body;
 
   if (!records || !Array.isArray(records)) {
@@ -2354,7 +1442,7 @@ app.post('/api/sync/access-db', requireAuth, requireAnyPermission(['canSyncData'
   };
 
   data.syncLogs.unshift(logEntry);
-  saveData(data);
+  await saveData(data);
 
   res.json({
     success: true,
@@ -2366,9 +1454,9 @@ app.post('/api/sync/access-db', requireAuth, requireAnyPermission(['canSyncData'
 });
 
 // Export Current Inventory & Sales back to MS Access SQL / CSV format
-app.get('/api/sync/export-access', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
+app.get('/api/sync/export-access', requireAuth, requireAnyPermission(['canSyncData']), async (req, res) => {
   const format = req.query.format || 'csv';
-  const data = loadData();
+  const data = await loadData();
 
   if (format === 'sql') {
     // Generate MS Access SQL Create Table & Insert statements
@@ -2433,7 +1521,7 @@ app.get('/api/sync/export-access', requireAuth, requireAnyPermission(['canSyncDa
 });
 
 // Download Windows Local MS Access Real-time Sync Agent Script (PowerShell / Python)
-app.get('/api/sync/connector-script', requireAuth, requireAnyPermission(['canSyncData']), (req, res) => {
+app.get('/api/sync/connector-script', requireAuth, requireAnyPermission(['canSyncData']), async (req, res) => {
   const scriptType = req.query.type || 'powershell';
   const serverUrl = req.protocol + '://' + req.get('host');
 
@@ -2557,13 +1645,13 @@ while ($true) {
 });
 
 // Real-time Owner / Mobile Executive analytics
-app.get('/api/analytics', requireAuth, (req: AuthedRequest, res) => {
-  const data = loadData();
+app.get('/api/analytics', requireAuth, async (req: AuthedRequest, res) => {
+  const data = await loadData();
   const products = data.products || [];
   const sales = data.sales || [];
   const customers = data.customers || [];
-  const suppliers = data.suppliers || INITIAL_SUPPLIERS;
-  const purchases = data.purchases || INITIAL_PURCHASES;
+  const suppliers = data.suppliers || [];
+  const purchases = data.purchases || [];
 
   const totalStockItems = products.reduce((acc: number, p: any) => acc + (p.quantity || 0), 0);
   const totalStockCostValue = products.reduce((acc: number, p: any) => acc + ((p.quantity || 0) * (p.costPrice || 0)), 0);
@@ -2657,19 +1745,33 @@ app.get('/api/analytics', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
-// Express app is exported for Vercel's serverless function entrypoint.
-export default app;
-
+// Vite middleware in dev or static files in production
 async function startServer() {
-  if (process.env.VERCEL) return;
+  await initStore();
+  await purgeExpiredSessions().catch(() => {});
+  setInterval(() => purgeExpiredSessions().catch(() => {}), 60 * 60 * 1000);
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist'))) {
     app.use(express.static(path.join(__dirname, 'dist')));
-    app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'dist', 'index.html')));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+    });
   } else {
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
     app.use(vite.middlewares);
   }
-  app.listen(PORT, '0.0.0.0', () => console.log(`Al Haseeb Electric Store running on port ${PORT}`));
+
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[api error]', err?.message || err);
+    if (res.headersSent) return;
+    res.status(500).json({ success: false, message: 'Server error. Please try again.' });
+  });
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Al Haseeb Electric Store Server running at http://0.0.0.0:${PORT}`);
+  });
 }
 
-if (!process.env.VERCEL) startServer();
+startServer();

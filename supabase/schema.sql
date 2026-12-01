@@ -1,88 +1,172 @@
--- ============================================================================
--- Pharmacy sync - Supabase schema
+-- =====================================================================
+-- Al Haseeb Electric Store — Supabase schema
+-- Run once in: Supabase Dashboard → SQL Editor → New query → Run
+-- Safe to re-run (idempotent).
 --
--- Run this once in your Supabase project's SQL Editor (Dashboard -> SQL
--- Editor -> New query -> paste -> Run). This is the ONLY setup step on the
--- cloud side - there is no separate service to deploy, no ngrok tunnel, no
--- Neon/Render/Railway account. Supabase already gives you a hosted Postgres
--- database AND a REST API in front of it (PostgREST) - this file just
--- creates the one table both the PC agent and the app talk to directly.
---
--- Design: instead of one Postgres table per Access table (38+ tables to
--- keep hand-written and in lockstep with Access), everything lives in a
--- single generic mirror table, keyed by (table_name, record_key). This is
--- exactly what the old self-hosted cloud_sync_service did internally - the
--- only thing that changes here is that Supabase's own REST API serves it,
--- so no custom server code is needed at all.
--- ============================================================================
+-- Design: every collection is a table with (id, data jsonb). The API owns
+-- the full record in `data`; STORED generated columns expose the important
+-- fields so you can browse/filter/export them in the Supabase Table Editor.
+-- Row Level Security is ON with NO policies: the public/anon key can read
+-- nothing. Only the server (service_role key) can access the data.
+-- =====================================================================
 
-create table if not exists public.synced_records (
-    table_name   text        not null,
-    record_key   text        not null,
-    data         jsonb       not null default '{}'::jsonb,
-    row_hash     text        not null,
-    device_id    text        not null,
-    updated_at   timestamptz not null default now(),
-    deleted      boolean     not null default false,
-    primary key (table_name, record_key)
+create table if not exists public.users (
+  id text primary key,
+  data jsonb not null,
+  username text generated always as (data->>'username') stored,
+  full_name text generated always as (data->>'fullName') stored,
+  role text generated always as (data->>'role') stored,
+  is_active boolean generated always as ((data->>'isActive')::boolean) stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index if not exists users_username_uidx on public.users (lower(data->>'username'));
+
+create table if not exists public.products (
+  id text primary key,
+  data jsonb not null,
+  sku text generated always as (data->>'sku') stored,
+  name text generated always as (data->>'name') stored,
+  brand text generated always as (data->>'brand') stored,
+  quantity numeric generated always as ((data->>'quantity')::numeric) stored,
+  cost_price numeric generated always as ((data->>'costPrice')::numeric) stored,
+  sale_price numeric generated always as ((data->>'salePrice')::numeric) stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
-create index if not exists idx_synced_records_table_updated
-    on public.synced_records (table_name, updated_at);
+create table if not exists public.customers (
+  id text primary key,
+  data jsonb not null,
+  name text generated always as (data->>'name') stored,
+  phone text generated always as (data->>'phone') stored,
+  balance_due numeric generated always as ((data->>'balanceDue')::numeric) stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 
--- updated_at is always set server-side, regardless of what a client sends
--- (or omits) in its push - this matches the old cloud service's
--- `now()`-on-every-write behavior exactly, and means devices' local clocks
--- never affect sync correctness.
-create or replace function public.set_synced_records_updated_at()
-returns trigger
-language plpgsql
-as $$
+create table if not exists public.suppliers (
+  id text primary key,
+  data jsonb not null,
+  name text generated always as (data->>'name') stored,
+  phone text generated always as (data->>'phone') stored,
+  balance_payable numeric generated always as ((data->>'balancePayable')::numeric) stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.sales (
+  id text primary key,
+  data jsonb not null,
+  invoice_number text generated always as (data->>'invoiceNumber') stored,
+  customer_name text generated always as (data->>'customerName') stored,
+  total_amount numeric generated always as ((data->>'totalAmount')::numeric) stored,
+  balance_due numeric generated always as ((data->>'balanceDue')::numeric) stored,
+  sale_date text generated always as (data->>'date') stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists sales_date_idx on public.sales ((data->>'date'));
+
+create table if not exists public.purchases (
+  id text primary key,
+  data jsonb not null,
+  bill_number text generated always as (data->>'billNumber') stored,
+  supplier_name text generated always as (data->>'supplierName') stored,
+  total_amount numeric generated always as ((data->>'totalAmount')::numeric) stored,
+  purchase_date text generated always as (data->>'date') stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.orders (
+  id text primary key,
+  data jsonb not null,
+  order_number text generated always as (data->>'orderNumber') stored,
+  status text generated always as (data->>'status') stored,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.sync_logs (
+  id text primary key,
+  data jsonb not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Extra data imported from the Access database (ledgers, expenses, accounts)
+create table if not exists public.customer_ledger (
+  id text primary key, data jsonb not null,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create index if not exists customer_ledger_cust_idx on public.customer_ledger ((data->>'customerId'));
+
+create table if not exists public.supplier_ledger (
+  id text primary key, data jsonb not null,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+create index if not exists supplier_ledger_sup_idx on public.supplier_ledger ((data->>'supplierId'));
+
+create table if not exists public.expenses (
+  id text primary key, data jsonb not null,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+
+create table if not exists public.accounts (
+  id text primary key, data jsonb not null,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+
+create table if not exists public.stock_movements (
+  id text primary key, data jsonb not null,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+);
+
+-- Single-row store configuration
+create table if not exists public.store_config (
+  id text primary key default 'main',
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+-- Login sessions (persist across server restarts / multiple instances)
+create table if not exists public.app_sessions (
+  id text primary key,
+  user_id text not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists app_sessions_user_idx on public.app_sessions (user_id);
+create index if not exists app_sessions_exp_idx on public.app_sessions (expires_at);
+
+-- ---------------------------------------------------------------------
+-- Security: lock every table. No policies => anon/authenticated roles
+-- get nothing; service_role (server + sync agent) bypasses RLS.
+-- ---------------------------------------------------------------------
+do $$
+declare t text;
 begin
-    new.updated_at := now();
-    return new;
-end;
-$$;
+  foreach t in array array['users','products','customers','suppliers','sales','purchases','orders',
+    'sync_logs','customer_ledger','supplier_ledger','expenses','accounts','stock_movements',
+    'store_config','app_sessions']
+  loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+  end loop;
+end $$;
 
-drop trigger if exists trg_synced_records_updated_at on public.synced_records;
-create trigger trg_synced_records_updated_at
-    before insert or update on public.synced_records
-    for each row execute function public.set_synced_records_updated_at();
+-- keep updated_at fresh
+create or replace function public.touch_updated_at() returns trigger language plpgsql as $$
+begin new.updated_at = now(); return new; end $$;
 
--- ----------------------------------------------------------------------------
--- Row Level Security
---
--- The PC sync agent authenticates with the SERVICE ROLE key, which bypasses
--- RLS entirely (it's a trusted machine - same trust level the old shared
--- SYNC_API_KEY gave it). The app authenticates with the ANON key, which is
--- subject to the policies below.
---
--- These policies intentionally mirror the old design exactly: one shared
--- secret (previously SYNC_API_KEY, now the anon key, which is meant to be
--- shipped inside the app build) grants full read/write to the mirror table,
--- same as before. If you later want real per-user access control, layer
--- Supabase Auth on top and tighten these policies - that's a deliberate
--- future step, not something this migration does for you.
--- ----------------------------------------------------------------------------
-alter table public.synced_records enable row level security;
-
-drop policy if exists "anon can read" on public.synced_records;
-create policy "anon can read"
-    on public.synced_records for select
-    using (true);
-
-drop policy if exists "anon can insert" on public.synced_records;
-create policy "anon can insert"
-    on public.synced_records for insert
-    with check (true);
-
-drop policy if exists "anon can update" on public.synced_records;
-create policy "anon can update"
-    on public.synced_records for update
-    using (true)
-    with check (true);
-
--- No delete policy: rows are never hard-deleted, only marked deleted = true
--- (same "tombstone" approach the old service used) - so every device that
--- pulls after a delete still sees it happen, instead of the row just
--- silently vanishing.
+do $$
+declare t text;
+begin
+  foreach t in array array['users','products','customers','suppliers','sales','purchases','orders',
+    'sync_logs','customer_ledger','supplier_ledger','expenses','accounts','stock_movements','store_config']
+  loop
+    execute format('drop trigger if exists trg_touch on public.%I', t);
+    execute format('create trigger trg_touch before update on public.%I for each row execute function public.touch_updated_at()', t);
+  end loop;
+end $$;

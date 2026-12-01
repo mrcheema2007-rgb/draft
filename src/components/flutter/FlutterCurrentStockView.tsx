@@ -10,28 +10,23 @@ import {
   DollarSign,
   TrendingUp,
   SlidersHorizontal,
-  ChevronRight,
-  FileDown
+  ChevronRight
 } from 'lucide-react';
 import { Product, StoreConfig, Language } from '../../types';
-import { downloadProductReorderPdf } from '../../utils/orderPdf';
 
 interface Props {
   products: Product[];
   config: StoreConfig;
   lang?: Language;
-  isAdmin?: boolean;
 }
 
 export const FlutterCurrentStockView: React.FC<Props> = ({
   products,
-  config,
-  isAdmin = false
+  config
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [onlyLowStock, setOnlyLowStock] = useState<boolean>(false);
-  const [selectedForOrder, setSelectedForOrder] = useState<string[]>([]);
 
   const formatRs = (num: number) => `${config.currencySymbol} ${(num || 0).toLocaleString('en-PK')}`;
 
@@ -118,34 +113,6 @@ export const FlutterCurrentStockView: React.FC<Props> = ({
             <AlertTriangle className="w-3.5 h-3.5" />
             <span>Low Stock</span>
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => {
-                const chosen = selectedForOrder.length
-                  ? filteredProducts.filter((p) => selectedForOrder.includes(p.id))
-                  : filteredProducts.filter((p) => p.quantity <= p.minStockAlert);
-                if (!chosen.length) {
-                  window.alert('Select products or enable Low Stock to create a reorder PDF.');
-                  return;
-                }
-                downloadProductReorderPdf(chosen.map((p) => ({
-                  name: p.name,
-                  sku: p.sku,
-                  brand: p.brand,
-                  unit: p.unit,
-                  availableQty: p.quantity,
-                  reorderLevel: p.minStockAlert,
-                  orderQty: p.quantity <= p.minStockAlert ? Math.max(1, (p.minStockAlert * 2) - p.quantity) : 0,
-                  costPrice: p.costPrice
-                })), config);
-              }}
-              className="px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>Order PDF {selectedForOrder.length ? `(${selectedForOrder.length})` : ''}</span>
-            </button>
-          )}
         </div>
 
         {/* Category Horizontal Pills */}
@@ -181,7 +148,6 @@ export const FlutterCurrentStockView: React.FC<Props> = ({
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-900 text-white text-[11px]">
-                    <th className="py-3 px-2 font-semibold">Select</th>
                     <th className="py-3 px-4 font-semibold">Product</th>
                     <th className="py-3 px-3 font-semibold">Brand / SKU</th>
                     <th className="py-3 px-3 font-semibold">Location</th>
@@ -202,7 +168,6 @@ export const FlutterCurrentStockView: React.FC<Props> = ({
 
                     return (
                       <tr key={prod.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-2">{isAdmin && <input aria-label={`Select ${prod.name} for order`} type="checkbox" checked={selectedForOrder.includes(prod.id)} onChange={(e) => setSelectedForOrder((prev) => e.target.checked ? [...prev, prod.id] : prev.filter((id) => id !== prod.id))} />}</td>
                         <td className="py-3 px-4 font-semibold text-slate-900">
                           <div>{prod.name}</div>
                           <div className="text-[11px] text-slate-500 font-normal">{prod.category}</div>
@@ -262,7 +227,6 @@ export const FlutterCurrentStockView: React.FC<Props> = ({
                 className="bg-white rounded-2xl border border-slate-200 shadow-xs p-3.5 hover:border-amber-300 transition-all"
               >
                 <div className="flex items-start justify-between gap-2">
-                  {isAdmin && <input className="mt-1" aria-label={`Select ${prod.name} for order`} type="checkbox" checked={selectedForOrder.includes(prod.id)} onChange={(e) => setSelectedForOrder((prev) => e.target.checked ? [...prev, prod.id] : prev.filter((id) => id !== prod.id))} />}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 mb-1">
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-700 uppercase font-mono">

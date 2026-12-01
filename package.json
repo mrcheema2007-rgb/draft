@@ -1,21 +1,16 @@
 {
-  "name": "al-haseeb-electric-store",
+  "name": "react-example",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production tsx server.ts",
-    "build": "tsc --noEmit && vite build",
+    "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "vercel-build": "vite build",
-    "docs:api": "node scripts/generate-api-docs.mjs",
-    "schema:access": "node scripts/generate-access-schema.mjs",
-    "mock:supabase": "node scripts/mock-supabase.mjs",
-    "test:api": "node --import tsx --test scripts/test-api.mjs",
-    "smoke:live": "node scripts/smoke-live.mjs"
+    "sync:once": "python3 sync_agent/agent.py --once"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -31,7 +26,9 @@
     "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "@supabase/supabase-js": "^2.45.0",
+    "express-async-errors": "^3.1.1"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
