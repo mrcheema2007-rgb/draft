@@ -1,0 +1,109 @@
+import { supabase } from './supabase';
+
+const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const fail = (message: string, status = 400) => ok({ success: false, message }, status);
+const unwrap = (rows: any[] | null) => (rows || []).map((r) => r.data ?? r);
+const parseBody = async (init?: RequestInit) => init?.body ? JSON.parse(String(init.body)) : {};
+
+async function edgeAdmin(action: string, payload: Record<string, unknown> = {}) {
+  const { data, error } = await supabase.functions.invoke('admin-users', { body: { action, ...payload } });
+  if (error) throw error;
+  return data;
+}
+
+export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestInit = {}, user: any): Promise<Response> {
+  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, window.location.origin);
+  const path = url.pathname;
+  const method = (init.method || 'GET').toUpperCase();
+  const body = await parseBody(init);
+  try {
+    if (!user) return fail('Authentication required.', 401);
+    if (path === '/api/inventory' || path === '/api/orders/products') {
+      const { data, error } = await supabase.from('products').select('id,data').order('id');
+      if (error) throw error;
+      let products = unwrap(data).map((p: any) => ({ ...p, id: p.id || p.accessId }));
+      if (path.endsWith('/products')) {
+        const q = (url.searchParams.get('search') || '').toLowerCase();
+        products = products.filter((p: any) => !q || [p.name,p.sku,p.brand,p.category].some((v) => String(v || '').toLowerCase().includes(q)));
+        return ok({ success: true, products: products.map((p: any) => ({ id:p.id, accessId:p.accessId, sku:p.sku||'', name:p.name||'', category:p.category||'', brand:p.brand||'', unit:p.unit||'Pcs', quantity:Number(p.quantity)||0, minStockAlert:Number(p.minStockAlert)||0, location:p.location||'' })) });
+      }
+      return ok({ success: true, products });
+    }
+    if (['/api/sales','/api/customers','/api/suppliers'].includes(path)) {
+      const table = path.split('/').pop()!;
+      const { data, error } = await supabase.from(table).select('id,data');
+      if (error) throw error;
+      const rows = unwrap(data);
+      return ok({ success: true, [table]: rows });
+    }
+    if (path === '/api/store/config' && method === 'GET') {
+      const { data, error } = await supabase.from('store_config').select('data').eq('id','main').maybeSingle();
+      if (error) throw error;
+      return ok({ success: true, config: data?.data || { shopName:'Al Haseeb Electric Store', currency:'PKR', currencySymbol:'Rs.' } });
+    }
+    if (path === '/api/analytics') {
+      const [s,p,c,sup] = await Promise.all([
+        supabase.from('sales').select('data'), supabase.from('products').select('data'),
+        supabase.from('customers').select('data'), supabase.from('suppliers').select('data')
+      ]);
+      for (const r of [s,p,c,sup]) if (r.error) throw r.error;
+      const sales = (s.data||[]).map((x:any)=>x.data), products=(p.data||[]).map((x:any)=>x.data), suppliers=(sup.data||[]).map((x:any)=>x.data);
+      const today = new Date().toISOString().slice(0,10), todayBills = sales.filter((x:any)=>String(x.date||'').startsWith(today));
+      const sum = (arr:any[], key:string) => arr.reduce((n,x)=>n+(Number(x[key])||0),0);
+      const lowStockItems=products.filter((x:any)=>Number(x.quantity||0)<=Number(x.minStockAlert||0));
+      const metrics = { todayBills, todayRevenue:sum(todayBills,'totalAmount'), todayProfit:sum(todayBills,'profit'), todayBillsCount:todayBills.length, totalSalesRevenue:sum(sales,'totalAmount'), totalProfitEarned:sum(sales,'profit'), totalPurchasesValue:0, totalStockItems:products.length, totalStockCostValue:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*(Number(x.costPrice)||0),0), totalStockRetailValue:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*(Number(x.salePrice)||0),0), potentialProfit:products.reduce((n:any,x:any)=>n+(Number(x.quantity)||0)*((Number(x.salePrice)||0)-(Number(x.costPrice)||0)),0), totalPartyPayable:suppliers.reduce((n:number,x:any)=>n+(Number(x.balancePayable)||0),0), totalCustomerDue:sum((c.data||[]).map((x:any)=>x.data),'balanceDue'), lowStockCount:lowStockItems.length, lowStockItems, invoicesStats:{totalBilled:sum(sales,'totalAmount'),totalPaid:sum(sales,'amountPaid'),totalUnpaid:sum(sales,'balanceDue'),count:sales.length}, suppliers, purchases:[] };
+      return ok({ success:true, metrics });
+    }
+    if (path === '/api/sync/status') return ok({ success:true, status:'agent-managed', message:'Synchronization runs on the Windows PC agent.' });
+    if (path === '/api/store/config' && method === 'PUT') return fail('Store configuration is read-only in the web application. Change it in Access.', 403);
+
+    if (path === '/api/users' || path.startsWith('/api/users/')) {
+      const suffix = path.replace('/api/users','');
+      const action = method === 'GET' && !suffix ? 'list'
+        : suffix === '/check-username' ? 'check'
+        : method === 'POST' && !suffix ? 'create'
+        : suffix.endsWith('/password') ? 'password'
+        : suffix.endsWith('/status') ? 'status'
+        : method === 'DELETE' ? 'delete'
+        : method === 'PUT' ? 'update' : 'unknown';
+      const id = suffix.split('/').filter(Boolean)[0];
+      const payload = { ...body, userId:id, username:url.searchParams.get('username') || body.username };
+      const data = await edgeAdmin(action, payload);
+      return ok(data, action === 'create' ? 201 : 200);
+    }
+
+    if (path.startsWith('/api/orders')) {
+      if (path === '/api/orders/products') return fail('Invalid route',404);
+      if (path === '/api/orders' && method === 'POST') {
+        if (user.role !== 'admin') return fail('Administrator access required.',403);
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (!body.orderNumber || !items.length) return fail('Order number and at least one item are required.');
+        const { data: dup } = await supabase.from('company_orders').select('id').eq('order_number',body.orderNumber).maybeSingle();
+        if (dup) return fail('This order number already exists.',409);
+        const now = new Date().toISOString();
+        const order = { id: crypto.randomUUID(), orderNumber:String(body.orderNumber), companyName:String(body.companyName||''), orderDate:now, requestedByUserId:user.id, requestedByName:user.fullName, requestedByUsername:user.username, items:items.map((it:any,i:number)=>({...it,id:`oi-${i}-${crypto.randomUUID().slice(0,8)}`})), totalItems:items.length, totalQuantity:items.reduce((n:number,it:any)=>n+(Number(it.quantity)||0),0), generalRemarks:String(body.generalRemarks||''), status:'Pending', approvalRemarks:'', approvedByName:'', reviewedAt:null, createdAt:now, updatedAt:now };
+        const { error } = await supabase.from('company_orders').insert({ id:order.id, order_number:order.orderNumber, company_name:String(body.companyName||'Not specified'), remarks:order.generalRemarks, items:order.items, status:'Pending', created_by:user.id, order_data:order });
+        if (error) throw error;
+        return ok({ success:true, order },201);
+      }
+      if (path === '/api/orders' || path === '/api/orders/my') {
+        const { data,error } = await supabase.from('company_orders').select('order_data,created_at').order('created_at',{ascending:false});
+        if (error) throw error;
+        const orders=(data||[]).map((x:any)=>x.order_data).filter(Boolean);
+        return ok({success:true,orders});
+      }
+      const statusMatch=path.match(/^\/api\/orders\/([^/]+)\/status$/);
+      if (statusMatch && method === 'PATCH') {
+        if(user.role!=='admin') return fail('Administrator access required.',403);
+        const {data,error}=await supabase.from('company_orders').select('order_data').eq('id',statusMatch[1]).single(); if(error) throw error;
+        const order={...data.order_data,status:body.status,approvalRemarks:body.approvalRemarks||'',approvedByName:user.fullName,reviewedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        const {error:updateError}=await supabase.from('company_orders').update({status:String(body.status).toLowerCase(),remarks:order.approvalRemarks,order_data:order}).eq('id',statusMatch[1]); if(updateError) throw updateError;
+        return ok({success:true,order,message:'Order updated.'});
+      }
+    }
+    return fail('This API operation is not supported by the Supabase frontend.',404);
+  } catch (error:any) {
+    console.error('Supabase operation failed', error);
+    return fail(error?.message || 'Supabase request failed.', 500);
+  }
+}

@@ -170,8 +170,8 @@ export const UserManagementView: React.FC<Props> = ({
       setAddError(usernameCheck.message || 'Please choose an available username.');
       return;
     }
-    if (addPassword.length < 6) {
-      setAddError('Password must be at least 6 characters long.');
+    if (addPassword.length < 8) {
+      setAddError('Password must be at least 8 characters long.');
       return;
     }
 
@@ -253,8 +253,8 @@ export const UserManagementView: React.FC<Props> = ({
     if (!resetUser) return;
     setResetError(null);
 
-    if (resetPassword.length < 6) {
-      setResetError('New password must be at least 6 characters.');
+    if (resetPassword.length < 8) {
+      setResetError('New password must be at least 8 characters.');
       return;
     }
 

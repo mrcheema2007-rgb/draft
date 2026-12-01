@@ -186,6 +186,7 @@ export interface PurchaseOrderItem {
 
 export interface PurchaseOrder {
   id: string;
+  companyName?: string;
   orderNumber: string;
   orderDate: string;
   requestedByUserId: string;

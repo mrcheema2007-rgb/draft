@@ -63,6 +63,7 @@ export const CreateOrderView: React.FC<Props> = ({
 
   // Order header metadata
   const [orderNumber, setOrderNumber] = useState<string>('');
+  const [companyName, setCompanyName] = useState<string>('');
   const [orderDate, setOrderDate] = useState<string>(() => new Date().toISOString());
 
   // Database products state
@@ -265,6 +266,9 @@ export const CreateOrderView: React.FC<Props> = ({
     if (!/^[A-Za-z0-9._\-\/\s]+$/.test(cleanOrderNo)) {
       return 'Order Number may only contain letters, numbers, spaces, hyphens, slashes, dots, or underscores.';
     }
+    if (!companyName.trim()) {
+      return 'Please enter the company receiving this order.';
+    }
     if (items.length === 0) {
       return 'Please add at least one product (from Database or Manual) to the order.';
     }
@@ -284,6 +288,7 @@ export const CreateOrderView: React.FC<Props> = ({
     const cleanOrderNo = orderNumber.trim();
     const activeOrder = submittedOrder || {
       orderNumber: cleanOrderNo,
+      companyName,
       orderDate,
       requestedByName: currentUser.fullName,
       requestedByUsername: currentUser.username,
@@ -309,6 +314,7 @@ export const CreateOrderView: React.FC<Props> = ({
     const cleanOrderNo = orderNumber.trim();
     const activeOrder = submittedOrder || {
       orderNumber: cleanOrderNo,
+      companyName,
       orderDate,
       requestedByName: currentUser.fullName,
       requestedByUsername: currentUser.username,
@@ -344,6 +350,7 @@ export const CreateOrderView: React.FC<Props> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderNumber: orderNumber.trim(),
+          companyName: companyName.trim(),
           items: items.map((it) => ({
             itemSource: it.itemSource,
             productId: it.productId || null,
@@ -374,6 +381,7 @@ export const CreateOrderView: React.FC<Props> = ({
   const handleResetForNewOrder = async () => {
     setSubmittedOrder(null);
     setOrderNumber('');
+    setCompanyName('');
     setItems([]);
     setGeneralRemarks('');
     setFormError(null);
@@ -485,6 +493,13 @@ export const CreateOrderView: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {!submittedOrder && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+          <label htmlFor="order-company" className="block text-xs font-bold text-slate-700 mb-1.5">Company / Supplier Name</label>
+          <input id="order-company" value={companyName} onChange={(e) => setCompanyName(e.target.value)} maxLength={150} placeholder="Enter the company receiving this order" className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-sm" />
+        </div>
+      )}
 
       {/* Submission Success State */}
       {submittedOrder ? (

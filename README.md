@@ -1,27 +1,27 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Al Haseeb Electric Store
 
-# Run and deploy your AI Studio app
+A React/Vite store dashboard hosted on Vercel, backed by Supabase, with a Windows PC agent that reads the existing Microsoft Access `.accdb` database and synchronizes its data to Supabase.
 
-This contains everything you need to run your app locally.
+## Architecture
+- Vercel hosts only the static Vite frontend. No Express server is deployed.
+- Supabase Auth authenticates usernames and passwords.
+- Supabase Postgres stores the synchronized Access mirror and separate company purchase orders.
+- Supabase RLS allows active signed-in users to read store data. Only admins can create users or create/manage company orders.
+- The Windows PC sync agent uses the service-role key locally to publish Access-owned data. It opens Access read-only.
 
-View your app in AI Studio: https://ai.studio/apps/626262c2-3422-434d-ae00-91648485af4e
+## Local web development
+1. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
+2. Run `npm install`.
+3. Run `npm run dev`.
+4. Run `npm run build` before deployment.
 
-## Run Locally
+## Production setup
+Follow [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md) in order. Run `supabase/schema.sql`, then the migration in `supabase/migrations/`. Deploy the `admin-users` Edge Function, create the initial administrator from a trusted machine, configure Vercel environment variables, and configure `sync_agent/.env` on the shop PC.
 
-**Prerequisites:**  Node.js
+The initial administrator is `admin` with password `Admin@1234`. Supabase Auth does not accept a four-character password under its minimum password policy, so the requested `1234` is not valid for Supabase Auth. The initial login forces a password change.
 
+## Windows sync agent
+See [`sync_agent/README.md`](./sync_agent/README.md). Keep the service-role key only in the PC agent's local `.env` and Supabase Edge Function secrets. Never put it in Vite/browser variables or commit it.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
-
----
-## Supabase edition
-Data now lives in Supabase (see `supabase/schema.sql`), logins are stored in the database, and `sync_agent/` mirrors the
-Access `StoreDB` into it. Quick start: `cp .env.example .env` → fill Supabase keys → run `supabase/schema.sql` →
-`npm install && npm run dev` → open http://localhost:3000 and create the administrator.
-Admin API: `POST /api/users` (add), `PUT /api/users/:id`, `PATCH /api/users/:id/password`, `PATCH /api/users/:id/status`, `DELETE /api/users/:id`.
+## Migration status and limitations
+See [`SUPABASE_VERCEL_MIGRATION_STATUS.md`](./SUPABASE_VERCEL_MIGRATION_STATUS.md). The Flutter client folder is retained as legacy source and is not part of this Vercel web deployment.
