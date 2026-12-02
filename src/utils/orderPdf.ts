@@ -9,7 +9,6 @@ import { PurchaseOrder, StoreConfig } from '../types';
 
 export interface OrderPdfInput {
   orderNumber: string;
-  companyName?: string;
   orderDate: string;
   requestedByName: string;
   requestedByUsername?: string;
@@ -92,7 +91,7 @@ export function buildOrderPdf(order: OrderPdfInput, config: StoreConfig): jsPDF 
   let cursorY = 42;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(marginX, cursorY, contentWidth, 30, 2, 2, 'FD');
+  doc.roundedRect(marginX, cursorY, contentWidth, 24, 2, 2, 'FD');
 
   const colLeftX = marginX + 4;
   const colRightX = marginX + contentWidth / 2 + 4;
@@ -113,7 +112,7 @@ export function buildOrderPdf(order: OrderPdfInput, config: StoreConfig): jsPDF 
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
   doc.setFont('helvetica', 'bold');
-  doc.text('ORDER TO / COMPANY', colLeftX, cursorY + 18);
+  doc.text('REQUESTED BY', colLeftX, cursorY + 18);
   doc.text('ORDER TOTALS', colRightX, cursorY + 18);
 
   const totalQty = order.items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
@@ -121,14 +120,17 @@ export function buildOrderPdf(order: OrderPdfInput, config: StoreConfig): jsPDF 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(order.companyName || 'Company not specified', colLeftX, cursorY + 22.5);
+  const reqLabel = order.requestedByUsername
+    ? `${order.requestedByName} (@${order.requestedByUsername})`
+    : order.requestedByName;
+  doc.text(reqLabel || '-', colLeftX, cursorY + 22.5);
   doc.text(
     `${order.items.length} Item(s) · Total Qty: ${totalQty}`,
     colRightX,
     cursorY + 22.5
   );
 
-  cursorY += 36;
+  cursorY += 30;
 
   // 3. Order Items Table (Multi-page safe)
   const tableBody = order.items.map((item, idx) => [

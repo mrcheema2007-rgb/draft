@@ -286,8 +286,8 @@ export const SideNavDrawer: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Section 2: Purchase Orders (Admin only) */}
-          {isAdmin && <div className="space-y-1 pt-2 border-t border-slate-800/80">
+          {/* Section 2: Purchase Orders (Admin & Staff) */}
+          <div className="space-y-1 pt-2 border-t border-slate-800/80">
             <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-400">
               Purchase Orders
             </div>
@@ -338,7 +338,7 @@ export const SideNavDrawer: React.FC<Props> = ({
                 <ChevronRight className="w-3.5 h-3.5 opacity-60" />
               </button>
             )}
-          </div>}
+          </div>
 
           {/* Section 3: Admin Account Control (Admin Only) */}
           {isAdmin && (
@@ -346,15 +346,6 @@ export const SideNavDrawer: React.FC<Props> = ({
               <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-400">
                 Administration
               </div>
-              <button
-                onClick={() => handleNavMobile('access_data')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all select-none ${
-                  flutterTab === 'access_data' ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold' : 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
-                }`}
-              >
-                <div className="flex items-center gap-2.5"><Database className="w-4 h-4 text-amber-400"/><span>Access Database Tables</span></div>
-                <ChevronRight className="w-3.5 h-3.5 opacity-60"/>
-              </button>
               <button
                 onClick={() => handleNavMobile('users')}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all select-none ${
@@ -375,9 +366,32 @@ export const SideNavDrawer: React.FC<Props> = ({
           {/* Section 3: Tools & Actions */}
           <div className="space-y-1 pt-2 border-t border-slate-800/80">
             <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Tools & Actions
+              Tools & Cloud Database
             </div>
 
+            {isAdmin && (
+              <button
+                onClick={() => {
+                  onOpenDatabaseConnection();
+                  onClose();
+                }}
+                className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-200 hover:bg-slate-800/80 hover:text-white transition-all select-none group"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Database className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition-transform" />
+                  <span>Database Connection (Supabase)</span>
+                </div>
+                <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold border ${
+                  config.supabase?.status === 'connected'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                    : config.supabase?.status === 'connection_failed'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}>
+                  {config.supabase?.status === 'connected' ? 'Connected' : config.supabase?.status === 'connection_failed' ? 'Failed' : 'Configure'}
+                </span>
+              </button>
+            )}
 
             {isAdmin && (
               <button
@@ -408,9 +422,9 @@ export const SideNavDrawer: React.FC<Props> = ({
               >
                 <div className="flex items-center gap-2.5">
                   <RefreshCw className={`w-4 h-4 text-emerald-400 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>{isSyncing ? 'Synchronizing...' : 'Refresh Cloud Data'}</span>
+                  <span>{isSyncing ? 'Synchronizing...' : 'Sync Live Database Now'}</span>
                 </div>
-                <span className="text-[10px] text-slate-400">Supabase</span>
+                <span className="text-[10px] text-slate-400">ODBC</span>
               </button>
             )}
 

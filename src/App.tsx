@@ -13,6 +13,7 @@ import {
   Language, 
   FlutterTab, 
   ExecutiveMetrics,
+  SupabaseConfig,
   AppUser
 } from './types';
 import { FlutterAppBar } from './components/flutter/FlutterAppBar';
@@ -24,16 +25,15 @@ import { FlutterKhataPartiesView } from './components/flutter/FlutterKhataPartie
 import { FlutterLowStockView } from './components/flutter/FlutterLowStockView';
 import { FlutterCodeExportModal } from './components/flutter/FlutterCodeExportModal';
 import { SideNavDrawer } from './components/navigation/SideNavDrawer';
+import { DatabaseConnectionModal } from './components/DatabaseConnectionModal';
 import { ThermalReceiptModal } from './components/ThermalReceiptModal';
 import { LoginScreen } from './components/auth/LoginScreen';
 import { UserManagementView } from './components/users/UserManagementView';
-import { AccessTablesView } from './components/AccessTablesView';
 import { CreateOrderView } from './components/orders/CreateOrderView';
 import { MyOrdersView } from './components/orders/MyOrdersView';
 import { AdminOrderManagementView } from './components/orders/AdminOrderManagementView';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { supabase } from './lib/supabase';
-import { supabaseApiFetch } from './lib/supabaseApi';
+import { apiUrl } from './utils/api';
 
 import { 
   Smartphone, 
@@ -56,7 +56,7 @@ function getFirstAllowedTab(user: AppUser): FlutterTab {
 
 function isTabAllowed(user: AppUser, tab: FlutterTab): boolean {
   if (user.role === 'admin') return true;
-  if (tab === 'create_order' || tab === 'my_orders') return false;
+  if (tab === 'create_order' || tab === 'my_orders') return true;
   const p = user.permissions;
   switch (tab) {
     case 'dashboard':
@@ -93,6 +93,7 @@ export default function App() {
   // Modals
   const [isFlutterCodeOpen, setIsFlutterCodeOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isDatabaseModalOpen, setIsDatabaseModalOpen] = useState(false);
   const [activeReceiptSale, setActiveReceiptSale] = useState<Sale | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -155,42 +156,93 @@ export default function App() {
     setCurrentUser(null);
     setAuthToken(null);
     setIsDrawerOpen(false);
+    setIsDatabaseModalOpen(false);
     setIsFlutterCodeOpen(false);
     setActiveReceiptSale(null);
     setFlutterTab('dashboard');
   }, []);
 
   const authFetch = useCallback(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    return supabaseApiFetch(input, init, currentUser);
-  }, [currentUser]);
+    const headers = new Headers(init.headers || {});
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+    if (authToken) {
+      headers.set('Authorization', `Bearer ${authToken}`);
+    }
+    const target = typeof input === 'string' ? apiUrl(input) : input;
+    const res = await fetch(target, {
+      ...init,
+      headers,
+      credentials: 'include'
+    });
+    if (res.status === 401) {
+      clearSessionState();
+    }
+    return res;
+  }, [authToken, clearSessionState]);
 
+  // Bootstrap authentication state on load
   useEffect(() => {
     let active = true;
     const bootstrapAuth = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          const { data: profile } = await supabase.from('user_profiles').select('*').eq('user_id', session.user.id).maybeSingle();
-          if (active && profile?.is_active && !profile.must_change_password) {
-            const user: AppUser = { id: session.user.id, fullName: profile.full_name, username: profile.username, role: profile.role === 'admin' ? 'admin' : 'staff', isActive: profile.is_active, permissions: { viewDashboard:true, viewBills:true, viewStock:true, viewKhata:true, viewLowStock:true, canSyncData:false }, createdAt: profile.created_at };
-            setCurrentUser(user); setAuthToken(session.access_token); setFlutterTab(getFirstAllowedTab(user));
-          } else if (session) { await supabase.auth.signOut(); }
+        const statusRes = await fetch(apiUrl('/api/auth/status'), { credentials: 'include' });
+        const statusData = await statusRes.json().catch(() => ({}));
+        if (!active) return;
+        if (statusData.shopName) {
+          setLoginShopName(statusData.shopName);
         }
-      } catch (err) { console.error('Supabase authentication bootstrap failed:', err); }
-      finally { if (active) setAuthChecking(false); }
+        setNeedsAdminSetup(Boolean(statusData.needsSetup));
+
+        if (!statusData.needsSetup) {
+          const meRes = await fetch(apiUrl('/api/auth/me'), {
+            credentials: 'include',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+          });
+          if (meRes.ok) {
+            const meData = await meRes.json().catch(() => ({}));
+            if (active && meData.success && meData.user) {
+              setCurrentUser(meData.user);
+              setAuthToken(meData.token || null);
+              setFlutterTab(getFirstAllowedTab(meData.user));
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Error checking auth status:', err);
+      } finally {
+        if (active) setAuthChecking(false);
+      }
     };
     bootstrapAuth();
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => { if (!session && active) { setCurrentUser(null); setAuthToken(null); } });
-    return () => { active = false; listener.subscription.unsubscribe(); };
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleLoginSuccess = useCallback((user: AppUser, token: string) => {
-    setCurrentUser(user); setAuthToken(token); setFlutterTab(getFirstAllowedTab(user)); showToast(`Welcome, ${user.fullName}`);
+    setCurrentUser(user);
+    setAuthToken(token);
+    setFlutterTab(getFirstAllowedTab(user));
+    showToast(`Welcome, ${user.fullName}`);
   }, [showToast]);
 
   const handleLogout = useCallback(async () => {
-    try { await supabase.auth.signOut(); } finally { clearSessionState(); showToast('Logged out successfully.'); }
-  }, [clearSessionState, showToast]);
+    try {
+      await fetch(apiUrl('/api/auth/logout'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        }
+      });
+    } catch {
+      // Clear local session regardless
+    } finally {
+      clearSessionState();
+      showToast('Logged out successfully.');
+    }
+  }, [authToken, clearSessionState, showToast]);
 
   // Ensure current tab stays permitted for logged-in user
   useEffect(() => {
@@ -264,9 +316,34 @@ export default function App() {
   const handleTriggerSync = async () => {
     setIsSyncing(true);
     try {
+      const res = await authFetch('/api/sync/status');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.message || 'You do not have permission to sync data.');
+        return;
+      }
       await loadStoreData(true);
-      showToast('Cloud data refreshed. The Windows PC agent synchronizes Access independently.');
-    } finally { setIsSyncing(false); }
+      showToast(`Synchronized with ${config.accessDbFileName}`);
+    } finally {
+      setTimeout(() => setIsSyncing(false), 800);
+    }
+  };
+
+  const handleUpdateConfig = async (newConfig: Partial<StoreConfig>) => {
+    const res = await authFetch('/api/store/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newConfig)
+    });
+    const result = await res.json();
+    if (result.success) {
+      setConfig(result.config);
+      showToast('Store settings saved.');
+    }
+  };
+
+  const handleSaveSupabaseConfig = async (supabaseConfig: SupabaseConfig) => {
+    await handleUpdateConfig({ supabase: supabaseConfig });
   };
 
   // Auth loading state
@@ -315,7 +392,6 @@ export default function App() {
   const hasAnyScreenAccess = true;
   const isStandaloneTab =
     flutterTab === 'users' ||
-    flutterTab === 'access_data' ||
     flutterTab === 'create_order' ||
     flutterTab === 'my_orders' ||
     flutterTab === 'admin_orders';
@@ -329,8 +405,7 @@ export default function App() {
     create_order: 'Create Purchase Order',
     my_orders: 'My Orders',
     admin_orders: 'Order Management',
-    users: 'User Management',
-    access_data: 'Access Database Tables'
+    users: 'User Management'
   };
 
   // Primary Cross-Platform Workspace Content (Responsive Desktop Sidebar + Mobile/Tablet App)
@@ -346,7 +421,7 @@ export default function App() {
         onRefresh={() => loadStoreData(false)}
         onOpenFlutterCode={isAdmin ? () => setIsFlutterCodeOpen(true) : undefined}
         onOpenDrawer={() => setIsDrawerOpen(true)}
-        onOpenDatabase={undefined}
+        onOpenDatabase={isAdmin ? () => setIsDatabaseModalOpen(true) : undefined}
         isShellMode={isPhoneShell}
         onToggleShellMode={() => setIsPhoneShell(!isPhoneShell)}
         isAdmin={isAdmin}
@@ -474,8 +549,6 @@ export default function App() {
                 showToast={showToast}
               />
             )}
-
-            {flutterTab === 'access_data' && isAdmin && <AccessTablesView authFetch={authFetch} />}
           </>
         )}
       </main>
@@ -505,7 +578,7 @@ export default function App() {
       lowStockCount={lowStockItems.length}
       todayBillsCount={todayBills.length}
       onOpenFlutterCode={() => setIsFlutterCodeOpen(true)}
-      onOpenDatabaseConnection={() => {}}
+      onOpenDatabaseConnection={() => setIsDatabaseModalOpen(true)}
       onQuickSync={handleTriggerSync}
       isSyncing={isSyncing}
       isPhoneShell={isPhoneShell}
@@ -573,6 +646,18 @@ export default function App() {
       )}
 
       <OfflineIndicator />
+
+      {/* Supabase Database Connection Modal (Admin only) */}
+      {isAdmin && (
+        <DatabaseConnectionModal
+          isOpen={isDatabaseModalOpen}
+          onClose={() => setIsDatabaseModalOpen(false)}
+          config={config}
+          onSaveSupabaseConfig={handleSaveSupabaseConfig}
+          showToast={showToast}
+          authFetch={authFetch}
+        />
+      )}
 
       {/* Flutter Source Code Modal (Admin only) */}
       {isAdmin && (

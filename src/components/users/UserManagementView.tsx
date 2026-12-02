@@ -52,7 +52,6 @@ export const UserManagementView: React.FC<Props> = ({
   // Add User Modal State (Strictly 3 fields: Full Name, Username, Password)
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [addFullName, setAddFullName] = useState('');
-  const [addEmail, setAddEmail] = useState('');
   const [addUsername, setAddUsername] = useState('');
   const [addPassword, setAddPassword] = useState('');
   const [showAddPassword, setShowAddPassword] = useState(false);
@@ -144,7 +143,6 @@ export const UserManagementView: React.FC<Props> = ({
 
   const openAddModal = () => {
     setAddFullName('');
-    setAddEmail('');
     setAddUsername('');
     setAddPassword('');
     setShowAddPassword(false);
@@ -158,18 +156,13 @@ export const UserManagementView: React.FC<Props> = ({
     setAddError(null);
 
     const trimmedName = addFullName.trim();
-    const trimmedEmail = addEmail.trim().toLowerCase();
-    const trimmedUser = (addUsername.trim() || trimmedEmail.split('@')[0]).toLowerCase();
+    const trimmedUser = addUsername.trim().toLowerCase();
 
     if (trimmedName.length < 2) {
       setAddError('Full Name must be at least 2 characters.');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setAddError('Enter a valid email address.');
-      return;
-    }
-    if (!/^[a-z0-9._-]{3,40}$/.test(trimmedUser)) {
+    if (!/^[a-z0-9._-]{3,30}$/.test(trimmedUser)) {
       setAddError('Username must be 3-30 characters (letters, numbers, dot, underscore, or hyphen).');
       return;
     }
@@ -177,8 +170,8 @@ export const UserManagementView: React.FC<Props> = ({
       setAddError(usernameCheck.message || 'Please choose an available username.');
       return;
     }
-    if (addPassword.length < 8) {
-      setAddError('Password must be at least 8 characters long.');
+    if (addPassword.length < 6) {
+      setAddError('Password must be at least 6 characters long.');
       return;
     }
 
@@ -189,7 +182,6 @@ export const UserManagementView: React.FC<Props> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: trimmedName,
-          email: trimmedEmail,
           username: trimmedUser,
           password: addPassword
         })
@@ -261,8 +253,8 @@ export const UserManagementView: React.FC<Props> = ({
     if (!resetUser) return;
     setResetError(null);
 
-    if (resetPassword.length < 8) {
-      setResetError('New password must be at least 8 characters.');
+    if (resetPassword.length < 6) {
+      setResetError('New password must be at least 6 characters.');
       return;
     }
 
@@ -406,7 +398,7 @@ export const UserManagementView: React.FC<Props> = ({
         <div className="py-12 px-4 text-center bg-white rounded-2xl border border-slate-200 space-y-2">
           <Users className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-sm font-bold text-slate-700">No user accounts found</p>
-          <p className="text-xs text-slate-500">Add a staff member with their email address and a temporary password.</p>
+          <p className="text-xs text-slate-500">Tap "+ Add User" to create a Staff login.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -586,11 +578,6 @@ export const UserManagementView: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1">Email Address</label>
-                <input type="email" autoCapitalize="none" value={addEmail} onChange={(e) => setAddEmail(e.target.value)} placeholder="staff@example.com" required className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-sm text-slate-900" />
-              </div>
-
-              <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1">
                   Username
                 </label>
@@ -629,7 +616,7 @@ export const UserManagementView: React.FC<Props> = ({
                     autoComplete="new-password"
                     value={addPassword}
                     onChange={(e) => setAddPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
+                    placeholder="Minimum 6 characters"
                     required
                     className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-amber-500 text-sm text-slate-900"
                   />
