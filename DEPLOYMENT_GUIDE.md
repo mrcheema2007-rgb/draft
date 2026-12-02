@@ -1,86 +1,84 @@
-# Al Haseeb Electric Store — Cross-Platform Deployment & Build Guide
+# Al Haseeb Electric Store — Vercel + Supabase + Windows Access Agent
 
-This project consists of **one shared Node.js/Express backend + database** (`server.ts` + **Supabase Postgres**) powering both:
-1. **Responsive Web & PWA Frontend** (`src/` — Desktop, Laptop, Tablet, Mobile Browsers: Chrome, Edge, Firefox, Safari)
-2. **Flutter Multi-Platform App** (`flutter_app/` — Flutter Web, Android APK, and iOS)
+## Final architecture
+- **Vercel:** static React/Vite website only. There is no Express server and no Node API server to deploy.
+- **Supabase:** Auth, Postgres, RLS, and SQL functions for admin user management (no Edge Functions).
+- **Windows shop PC:** the Python sync agent reads the `.accdb` file read-only and publishes Access-owned records to Supabase using the service-role key.
+- **Website permissions:** every user must sign in. Reader accounts can only read synchronized store records. Only the administrator can create reader accounts, create company purchase orders, and manage order status. Company orders never alter stock or sales in Access.
 
-All platforms authenticate against the exact same `/api/auth/*` endpoints and read/write the exact same orders, users, inventory, sales, and khata records.
 
----
+## 1. Create and configure Supabase
+1. Create a Supabase project.
+2. Open **SQL Editor** and run `supabase/schema.sql`.
+3. Run these migrations in order, one at a time:
+   `supabase/migrations/20261201_readonly_users_admin_orders.sql`, `20261202_full_access_table_mirror.sql`, `20261203_email_admin_registration.sql`, then **`20261204_sql_admin_no_edge_functions.sql`** (adds the admin user-management functions and removes the old first-admin bootstrap).
+4. Create the administrator: open `supabase/create_admin.sql`, change the email, password and name, paste it into the SQL Editor and click **Run**. Re-running it with the same email resets that admin's password.
+5. Sign in on the website with that email and password. Create staff accounts from **User Management** — no Edge Function, CLI or service-role key is involved.
 
-## 0. Supabase (one time)
-1. Create a project at supabase.com.
-2. SQL Editor -> paste all of `supabase/schema.sql` -> Run.
-3. Project Settings -> API: copy the Project URL and the **service_role** key into `.env` (server + sync agent only).
-4. Start the server, open the site, create the Administrator, then use **Users** to add staff.
-5. Run the sync agent (`sync_agent/README.md`) to load your Access data.
+## 2. Configure Vercel
+1. Import this project repository into Vercel.
+2. Framework preset: **Vite**. Build command: `npm run build`. Output directory: `dist`.
+3. Add these environment variables for Production, Preview, and Development:
+   - `VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY`
+4. Deploy. `vercel.json` provides SPA fallback and security headers.
 
-## 1. Backend Deployment (`server.ts`)
+The publishable/anon key is expected to be visible in the browser. RLS is the security boundary. Never expose `SUPABASE_SERVICE_ROLE_KEY` in any `VITE_` variable or website code.
 
-1. Set environment variables on your host (Cloud Run, Render, Railway, or VPS behind HTTPS reverse proxy):
-   - `NODE_ENV=production`
-   - `PORT=3000` (or platform-assigned port)
-   - `SESSION_SECRET=<generate a strong random 64-char hex string>`
-   - `ALLOWED_ORIGINS=https://your-web-domain.com,https://your-app.web.app` (required if hosting Flutter Web or static React frontend on a separate domain)
-   - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (see `.env.example`) - **required**
-   - No default admin: the first visitor creates the Administrator on the setup screen
-2. Build & start:
-   ```bash
-   npm install
-   npm run build
-   NODE_ENV=production npx tsx server.ts
+## 3. Configure the Windows PC sync agent
+1. Install Python 3.11+ and the Microsoft Access Database Engine matching Python's 64-bit architecture.
+2. In `sync_agent`, create a virtual environment and install dependencies:
+   ```powershell
+   cd sync_agent
+   py -3 -m venv .venv
+   .venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
    ```
-3. Health check endpoint: `GET https://your-backend-domain.com/api/health`
+3. Copy `.env.example` to `.env` and set:
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY` (secret; only on this PC)
+   - `ACCESS_DB_PATH` (full path to the shop `.accdb` file)
+   - `ACCESS_DB_PASSWORD` if the file is password protected
+   - `SYNC_INTERVAL_SECONDS=30`
+4. Test connections and run one sync:
+   ```powershell
+   .\run_windows.bat --diagnose
+   .\run_windows.bat --once
+   ```
+5. Install the startup task using `install_startup_task.ps1` and check `sync_agent.log`.
 
----
+The agent opens Access read-only. Access remains the source of truth for inventory, customers, suppliers, sales, purchases, ledgers and other mapped store tables. Admin-created company orders live separately in Supabase and do not write back to Access stock or invoices.
 
-## 2. Web Production Build (React + Vite PWA)
+## 4. Admin and reader workflow
+- Admin logs in as `admin`, changes the bootstrap password, and creates reader accounts from User Management.
+- Reader accounts can view store dashboards, inventory, bills, parties and khata data. They cannot create users or orders or modify store records.
+- Admin selects products, specifies the recipient company and quantities, submits an order, then downloads/prints the generated PDF to send to the company.
+- Admin can review order status in Order Management.
 
-### Same-Origin Hosting (Served directly by Express `server.ts`)
+## 5. Local development and checks
 ```bash
+npm install
+npm run dev
 npm run build
-NODE_ENV=production npx tsx server.ts
 ```
+Set the same two `VITE_` Supabase variables in a local `.env.local` file. The Vite dev server serves the frontend only; it does not start Express.
 
-### Separate Static Hosting (Firebase Hosting, Vercel, Netlify, Cloudflare Pages)
-1. Build with your HTTPS backend URL:
-   ```bash
-   VITE_API_BASE_URL=https://your-backend-domain.com npm run build
-   ```
-2. Deploy the `dist/` folder to your hosting provider.
-3. Add the hosted domain to `ALLOWED_ORIGINS` on your backend server.
+## Security notes
+- RLS denies anonymous access and restricts synchronized tables to active authenticated profiles.
+- Reader write permissions are revoked for all Access-mirror tables.
+- User creation, reset, activation/deactivation and deletion are admin-only Postgres functions (`admin_*`), each of which verifies the caller is an active admin.
+- The PC agent's service-role key is a secret. Do not add it to Git or the browser bundle.
 
----
 
-## 3. Flutter Web, Android APK & iOS Builds (`flutter_app/`)
+## Full Access table synchronization (updated 2026-12-02)
 
-Inside `flutter_app/`:
+The Windows sync agent now discovers every user table in the Access file instead of reading only a fixed subset. It synchronizes the app-facing normalized collections (products, customers, suppliers, sales, purchases, ledgers, expenses, accounts and stock movements) and also stores a read-only full-fidelity mirror of every physical Access table in `public.access_table_rows`. The admin website includes **Administration → Access Database Tables** to browse this mirror.
 
-```bash
-cd flutter_app
-flutter pub get
-```
+Before syncing, run `supabase/migrations/20261202_full_access_table_mirror.sql` in the Supabase SQL Editor. Then update the Windows agent from this project ZIP and run `python main.py --diagnose`, `python main.py --dry-run`, and `python main.py --once`. Leave the agent running for continuous updates.
 
-### Enable & Run Flutter Web Locally
-```bash
-flutter create --platforms=web,android,ios .
-flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:3000
-```
+The Access `Fees` table includes legacy login credentials. The sync agent intentionally removes columns whose names indicate passwords, secrets, or hashes before uploading. It mirrors safe fields such as usernames and account flags, but does not create Supabase Auth accounts automatically. Create/reset website login credentials in the website's User Management screen. No passwords should be stored or exposed in the browser.
 
-### Flutter Web Production Build
-```bash
-flutter build web --release --dart-define=API_BASE_URL=https://your-backend-domain.com
-```
-Deploy `flutter_app/build/web/` to Firebase Hosting (`firebase deploy`), Netlify, Vercel, or Cloudflare Pages, and add that HTTPS URL to `ALLOWED_ORIGINS` on your backend.
+## Email login and administrator-managed users
+The web login now uses a real email address and password through Supabase Auth. If `user_profiles` is empty, the first signed-in/confirmed account can bootstrap the first administrator. After that, public admin setup is closed; only an active administrator can create additional staff/reader accounts from User Management. Each added user receives a real email-based Supabase Auth account. Configure Supabase Auth email confirmation and SMTP according to your desired signup policy.
 
-### Flutter Android APK Build
-```bash
-flutter build apk --release --dart-define=API_BASE_URL=https://your-backend-domain.com
-```
-Output APK: `flutter_app/build/outputs/flutter-apk/app-release.apk`
-
-### Flutter iOS Build (macOS + Xcode required)
-```bash
-flutter build ios --release --dart-define=API_BASE_URL=https://your-backend-domain.com
-```
-Open `flutter_app/ios/Runner.xcworkspace` in Xcode to archive and distribute via TestFlight / App Store.
+If you previously created the legacy placeholder admin (`admin@users.alhaseeb-store.invalid`), simply run `supabase/create_admin.sql` with your real email, password and name in the SQL Editor — it creates the real admin login. Then delete the old placeholder user in **Authentication → Users**.

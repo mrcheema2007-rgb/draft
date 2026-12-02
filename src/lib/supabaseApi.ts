@@ -5,10 +5,24 @@ const fail = (message: string, status = 400) => ok({ success: false, message }, 
 const unwrap = (rows: any[] | null) => (rows || []).map((r) => r.data ?? r);
 const parseBody = async (init?: RequestInit) => init?.body ? JSON.parse(String(init.body)) : {};
 
-async function edgeAdmin(action: string, payload: Record<string, unknown> = {}) {
-  const { data, error } = await supabase.functions.invoke('admin-users', { body: { action, ...payload } });
-  if (error) throw error;
-  return data;
+// Admin user management runs as Postgres functions (see
+// supabase/migrations/20261204_sql_admin_no_edge_functions.sql). Each function
+// verifies the caller is an active admin, so no Edge Function is needed.
+async function adminRpc(action: string, p: Record<string, any> = {}) {
+  const call = (fn: string, args?: Record<string, unknown>) => supabase.rpc(fn, args);
+  let res;
+  switch (action) {
+    case 'list': res = await call('admin_list_users'); break;
+    case 'check': res = await call('admin_check_username', { p_username: String(p.username || '') }); break;
+    case 'create': res = await call('admin_create_user', { p_email: String(p.email || ''), p_username: String(p.username || ''), p_full_name: String(p.fullName || ''), p_password: String(p.password || '') }); break;
+    case 'update': res = await call('admin_update_user', { p_user_id: p.userId, p_full_name: String(p.fullName || '') }); break;
+    case 'status': res = await call('admin_set_user_status', { p_user_id: p.userId, p_active: Boolean(p.isActive) }); break;
+    case 'password': res = await call('admin_reset_password', { p_user_id: p.userId, p_password: String(p.password || '') }); break;
+    case 'delete': res = await call('admin_delete_user', { p_user_id: p.userId }); break;
+    default: throw new Error('Unsupported action.');
+  }
+  if (res.error) throw res.error;
+  return res.data;
 }
 
 export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestInit = {}, user: any): Promise<Response> {
@@ -84,7 +98,7 @@ export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestIn
         : method === 'PUT' ? 'update' : 'unknown';
       const id = suffix.split('/').filter(Boolean)[0];
       const payload = { ...body, userId:id, username:url.searchParams.get('username') || body.username };
-      const data = await edgeAdmin(action, payload);
+      const data = await adminRpc(action, payload);
       return ok(data, action === 'create' ? 201 : 200);
     }
 
