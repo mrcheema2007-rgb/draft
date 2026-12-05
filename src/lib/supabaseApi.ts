@@ -8,6 +8,19 @@ const parseBody = async (init?: RequestInit) => init?.body ? JSON.parse(String(i
 // Admin user management runs as Postgres functions (see
 // supabase/migrations/20261204_sql_admin_no_edge_functions.sql). Each function
 // verifies the caller is an active admin, so no Edge Function is needed.
+// Supabase returns at most 1000 rows per request, so large tables (bills, products)
+// must be read page by page or only the first 1000 rows would ever appear.
+async function fetchAll(table: string, cols = 'id,data'): Promise<{ data: any[]; error: any }> {
+  const size = 1000, out: any[] = [];
+  for (let from = 0; ; from += size) {
+    const { data, error } = await supabase.from(table).select(cols).order('id').range(from, from + size - 1);
+    if (error) return { data: [], error };
+    out.push(...(data || []));
+    if (!data || data.length < size) break;
+  }
+  return { data: out, error: null };
+}
+
 async function adminRpc(action: string, p: Record<string, any> = {}) {
   const call = (fn: string, args?: Record<string, unknown>) => supabase.rpc(fn, args);
   let res;
@@ -33,7 +46,7 @@ export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestIn
   try {
     if (!user) return fail('Authentication required.', 401);
     if (path === '/api/inventory' || path === '/api/orders/products') {
-      const { data, error } = await supabase.from('products').select('id,data').order('id');
+      const { data, error } = await fetchAll('products');
       if (error) throw error;
       let products = unwrap(data).map((p: any) => ({ ...p, id: p.id || p.accessId }));
       if (path.endsWith('/products')) {
@@ -45,7 +58,7 @@ export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestIn
     }
     if (['/api/sales','/api/customers','/api/suppliers'].includes(path)) {
       const table = path.split('/').pop()!;
-      const { data, error } = await supabase.from(table).select('id,data');
+      const { data, error } = await fetchAll(table);
       if (error) throw error;
       const rows = unwrap(data);
       return ok({ success: true, [table]: rows });
@@ -57,8 +70,8 @@ export async function supabaseApiFetch(input: RequestInfo | URL, init: RequestIn
     }
     if (path === '/api/analytics') {
       const [s,p,c,sup] = await Promise.all([
-        supabase.from('sales').select('data'), supabase.from('products').select('data'),
-        supabase.from('customers').select('data'), supabase.from('suppliers').select('data')
+        fetchAll('sales'), fetchAll('products'),
+        fetchAll('customers'), fetchAll('suppliers')
       ]);
       for (const r of [s,p,c,sup]) if (r.error) throw r.error;
       const sales = (s.data||[]).map((x:any)=>x.data), products=(p.data||[]).map((x:any)=>x.data), suppliers=(sup.data||[]).map((x:any)=>x.data);
